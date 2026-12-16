@@ -12,6 +12,7 @@ from backend.auth import _parse_json_list, get_current_user
 from backend.budget import compute_budget_summary
 from backend.cart import build_cart_out, get_or_create_active_cart
 from backend.database import get_db
+from backend.food_memory import rebuild_group_food_memory
 from backend.groups import get_group_or_404, require_group_member
 from backend.models import (
     Cart,
@@ -362,6 +363,8 @@ def place_simulated_order(
     cart.status = "CHECKED_OUT"
     if group.group_type == "PERMANENT":
         db.add(Cart(group_id=group.id, status="ACTIVE"))
+        db.flush()
+        rebuild_group_food_memory(db, group.id)
 
     db.commit()
 

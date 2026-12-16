@@ -193,10 +193,11 @@ def test_permanent_group_cannot_close_and_recommendation_eligibility_contract(te
     assert rec_resp.json()["memory_used"] is False
     assert rec_resp.json()["recommendations"] == []
 
-    # Food memory returns NOT_IMPLEMENTED placeholder for permanent group
+    # Food memory returns EMPTY state for permanent group with 0 completed orders
     mem_resp = client.get(f"/api/v1/groups/{perm_group['id']}/food-memory", headers=aarav_h)
     assert mem_resp.status_code == 200
-    assert mem_resp.json()["status"] == "NOT_IMPLEMENTED"
+    assert mem_resp.json()["status"] == "EMPTY"
+    assert mem_resp.json()["memory_available"] is False
 
 
 def test_cart_splits_budget_preview_empty_rejection_and_checkout_history(test_env):

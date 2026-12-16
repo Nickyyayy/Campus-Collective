@@ -1,4 +1,4 @@
-"""FastAPI application entrypoint for Swiggy Campus Collective (Stage 1)."""
+"""FastAPI application entrypoint for Swiggy Campus Collective (Stage 2)."""
 
 import os
 from contextlib import asynccontextmanager
@@ -29,10 +29,10 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Swiggy Campus Collective API",
     description=(
-        "Local Stage 1 prototype API for campus group food ordering. "
-        "Uses seeded demo restaurants, menus, and simulated checkout."
+        "Local Stage 2 prototype API for campus group food ordering, Group Food Memory, "
+        "Budget Intelligence, and C++17/pybind11 recommendations. Uses seeded demo data."
     ),
-    version="0.1.0",
+    version="0.2.0",
     docs_url="/docs",
     redoc_url="/redoc",
     lifespan=lifespan,
@@ -60,7 +60,7 @@ def health_check() -> dict[str, str | int]:
     return {
         "status": "ok",
         "app": "Swiggy Campus Collective",
-        "stage": 1,
+        "stage": 2,
     }
 
 

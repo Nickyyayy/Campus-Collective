@@ -78,7 +78,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <div className="proto-banner">
-        LOCAL PROTOTYPE (STAGE 1) — Seeded restaurants, demo accounts &amp; simulated checkout only
+        LOCAL PROTOTYPE (STAGE 2) — Seeded restaurants, demo accounts, Group Intelligence &amp; simulated checkout
       </div>
 
       {user && (
@@ -88,7 +88,7 @@ export default function App() {
               <div className="brand-badge">SC</div>
               <div>
                 <div className="brand-title">Swiggy Campus Collective</div>
-                <div className="brand-sub">Stage 1 · Collective Ordering</div>
+                <div className="brand-sub">Stage 2 · Collective + Group Intelligence</div>
               </div>
             </div>
 

@@ -163,9 +163,19 @@ export interface BudgetSummary {
   amount_paise?: number | null;
   period?: string | null;
   completed_spent_paise: number;
+  period_spent_paise: number;
   active_cart_paise: number;
   remaining_after_completed_paise?: number | null;
   remaining_with_cart_paise?: number | null;
+  completed_order_count: number;
+  average_order_paise: number;
+  last_order_paise?: number | null;
+  spending_trend: "INCREASING" | "DECREASING" | "STEADY" | "INSUFFICIENT_DATA";
+  trend_note: string;
+  utilization_percent?: number | null;
+  per_member_projected_paise?: number | null;
+  affordability_status: "OK" | "NEAR_LIMIT" | "OVER_BUDGET" | "UNSET";
+  cart_exceeds_budget: boolean;
   warnings: string[];
 }
 
@@ -220,13 +230,86 @@ export interface Order {
   members: OrderMember[];
 }
 
+export interface CuisineSummary {
+  cuisine: string;
+  order_count: number;
+  item_count: number;
+  share_percent: number;
+}
+
+export interface DishSummary {
+  menu_item_id: number;
+  name: string;
+  restaurant_name: string;
+  cuisine: string;
+  order_count: number;
+  total_quantity: number;
+  last_ordered_at?: string | null;
+  is_repeated: boolean;
+}
+
+export interface RestaurantSummary {
+  restaurant_id: number;
+  restaurant_name: string;
+  cuisine: string;
+  order_count: number;
+  item_count: number;
+  is_repeated: boolean;
+}
+
+export interface SpendingPattern {
+  total_spent_paise: number;
+  average_order_paise: number;
+  min_order_paise: number;
+  max_order_paise: number;
+  last_order_paise?: number | null;
+  trend: "INCREASING" | "DECREASING" | "STEADY" | "INSUFFICIENT_DATA";
+}
+
+export interface MealTimeSummary {
+  meal_time: string;
+  order_count: number;
+  share_percent: number;
+}
+
+export interface RecentChoice {
+  order_id: number;
+  completed_at?: string | null;
+  total_paise: number;
+  meal_time: string;
+  restaurants: string[];
+  dishes: string[];
+}
+
 export interface FoodMemoryStatus {
   group_id: number;
   group_type: GroupType;
-  status: "NOT_IMPLEMENTED" | "NOT_APPLICABLE_TEMPORARY" | "READY";
+  status: "READY" | "EMPTY" | "NOT_APPLICABLE_TEMPORARY" | "NOT_IMPLEMENTED";
   completed_order_count: number;
   memory_available: boolean;
   message: string;
+  favorite_cuisines: CuisineSummary[];
+  frequent_dishes: DishSummary[];
+  repeated_restaurants: RestaurantSummary[];
+  spending_patterns: SpendingPattern;
+  common_meal_times: MealTimeSummary[];
+  recent_choices: RecentChoice[];
+  repetition_indicators: string[];
+  updated_at?: string | null;
+}
+
+export interface RecommendationItem {
+  menu_item_id: number;
+  name: string;
+  restaurant_name: string;
+  price_paise: number;
+  group_score: number;
+  explanation: string;
+  cuisine?: string;
+  category?: string;
+  dietary_tags?: string[];
+  budget_suitable?: boolean;
+  repetition_penalized?: boolean;
 }
 
 export interface RecommendationResponse {
@@ -234,15 +317,11 @@ export interface RecommendationResponse {
   eligibility_reason?: string | null;
   memory_used: boolean;
   generated_at: string;
-  recommendations: Array<{
-    menu_item_id: number;
-    name: string;
-    restaurant_name: string;
-    price_paise: number;
-    group_score: number;
-    explanation: string;
-  }>;
+  recommendations: RecommendationItem[];
   reason: string;
+  meal_occasion?: string | null;
+  engine_backend?: string;
+  ai_provider_used?: string;
 }
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
@@ -394,9 +473,17 @@ export const api = {
 
   getFoodMemory: (groupId: number) =>
     request<FoodMemoryStatus>(`/api/v1/groups/${groupId}/food-memory`),
-  requestRecommendations: (groupId: number) =>
+  requestRecommendations: (
+    groupId: number,
+    payload?: {
+      meal_occasion?: string;
+      season?: string;
+      context_note?: string;
+      max_results?: number;
+    }
+  ) =>
     request<RecommendationResponse>(`/api/v1/groups/${groupId}/recommendations`, {
       method: "POST",
-      body: JSON.stringify({}),
+      body: JSON.stringify(payload ?? {}),
     }),
 };

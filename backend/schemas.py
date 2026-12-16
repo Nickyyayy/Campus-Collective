@@ -233,9 +233,19 @@ class BudgetSummaryOut(BaseModel):
     amount_paise: Optional[int] = None
     period: Optional[str] = None
     completed_spent_paise: int = 0
+    period_spent_paise: int = 0
     active_cart_paise: int = 0
     remaining_after_completed_paise: Optional[int] = None
     remaining_with_cart_paise: Optional[int] = None
+    completed_order_count: int = 0
+    average_order_paise: int = 0
+    last_order_paise: Optional[int] = None
+    spending_trend: Literal["INCREASING", "DECREASING", "STEADY", "INSUFFICIENT_DATA"] = "INSUFFICIENT_DATA"
+    trend_note: str = ""
+    utilization_percent: Optional[float] = None
+    per_member_projected_paise: Optional[int] = None
+    affordability_status: Literal["OK", "NEAR_LIMIT", "OVER_BUDGET", "UNSET"] = "UNSET"
+    cart_exceeds_budget: bool = False
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -301,20 +311,81 @@ class OrderOut(BaseModel):
     members: list[OrderMemberOut] = Field(default_factory=list)
 
 
-# --- Stage 2 Compatibility Contracts ---
+# --- Stage 2 Intelligence Schemas ---
+
+class CuisineSummaryOut(BaseModel):
+    cuisine: str
+    order_count: int
+    item_count: int
+    share_percent: float
+
+
+class DishSummaryOut(BaseModel):
+    menu_item_id: int
+    name: str
+    restaurant_name: str
+    cuisine: str
+    order_count: int
+    total_quantity: int
+    last_ordered_at: Optional[datetime] = None
+    is_repeated: bool = False
+
+
+class RestaurantSummaryOut(BaseModel):
+    restaurant_id: int
+    restaurant_name: str
+    cuisine: str
+    order_count: int
+    item_count: int
+    is_repeated: bool = False
+
+
+class SpendingPatternOut(BaseModel):
+    total_spent_paise: int = 0
+    average_order_paise: int = 0
+    min_order_paise: int = 0
+    max_order_paise: int = 0
+    last_order_paise: Optional[int] = None
+    trend: Literal["INCREASING", "DECREASING", "STEADY", "INSUFFICIENT_DATA"] = "INSUFFICIENT_DATA"
+
+
+class MealTimeSummaryOut(BaseModel):
+    meal_time: str
+    order_count: int
+    share_percent: float
+
+
+class RecentChoiceOut(BaseModel):
+    order_id: int
+    completed_at: Optional[datetime] = None
+    total_paise: int
+    meal_time: str
+    restaurants: list[str] = Field(default_factory=list)
+    dishes: list[str] = Field(default_factory=list)
+
 
 class FoodMemoryOut(BaseModel):
     group_id: int
     group_type: GroupType
-    status: Literal["NOT_IMPLEMENTED", "NOT_APPLICABLE_TEMPORARY", "READY"]
+    status: Literal["READY", "EMPTY", "NOT_APPLICABLE_TEMPORARY", "NOT_IMPLEMENTED"]
     completed_order_count: int = 0
     memory_available: bool = False
     message: str
+    favorite_cuisines: list[CuisineSummaryOut] = Field(default_factory=list)
+    frequent_dishes: list[DishSummaryOut] = Field(default_factory=list)
+    repeated_restaurants: list[RestaurantSummaryOut] = Field(default_factory=list)
+    spending_patterns: SpendingPatternOut = Field(default_factory=SpendingPatternOut)
+    common_meal_times: list[MealTimeSummaryOut] = Field(default_factory=list)
+    recent_choices: list[RecentChoiceOut] = Field(default_factory=list)
+    repetition_indicators: list[str] = Field(default_factory=list)
+    updated_at: Optional[datetime] = None
 
 
 class RecommendationRequest(BaseModel):
     meal_occasion: Optional[str] = None
     context_note: Optional[str] = None
+    season: Optional[str] = None
+    max_results: int = Field(default=6, ge=1, le=20)
 
 
 class RecommendationItemOut(BaseModel):
@@ -324,6 +395,11 @@ class RecommendationItemOut(BaseModel):
     price_paise: int
     group_score: float
     explanation: str
+    cuisine: str = ""
+    category: str = ""
+    dietary_tags: list[str] = Field(default_factory=list)
+    budget_suitable: bool = True
+    repetition_penalized: bool = False
 
 
 class RecommendationResponse(BaseModel):
@@ -333,6 +409,9 @@ class RecommendationResponse(BaseModel):
     generated_at: datetime
     recommendations: list[RecommendationItemOut] = Field(default_factory=list)
     reason: str
+    meal_occasion: Optional[str] = None
+    engine_backend: str = "python_fallback"
+    ai_provider_used: str = "none"
 
 
 class RewardsResponse(BaseModel):

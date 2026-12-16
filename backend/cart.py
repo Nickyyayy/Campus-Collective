@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from backend.auth import _parse_json_list, get_current_user
+from backend.cpp_bridge import LineItemData, calculate_member_splits
 from backend.database import get_db
 from backend.groups import get_group_or_404, require_group_member
 from backend.models import Cart, CartItem, Group, GroupMember, MenuItem, User
@@ -67,50 +68,50 @@ def calculate_contributions(
 ) -> tuple[int, list[MemberContributionOut]]:
     """Calculate item-based member totals (primary) and equal-split reference (secondary).
 
-    All monetary values are integer paise. Stage 2 C++ engine will mirror this signature.
+    Uses C++17 engine (or parity Python fallback) with integer paise.
     """
     active_members = _load_active_group_members(db, group_id)
-    member_map: dict[int, MemberContributionOut] = {}
+    active_ids = [gm.user_id for gm in active_members]
+    user_lookup: dict[int, tuple[str, str]] = {}
+    items_by_user: dict[int, list[str]] = {}
 
     for gm in active_members:
         u = gm.user
-        member_map[u.id] = MemberContributionOut(
-            user_id=u.id,
-            name=u.name,
-            display_name=u.profile.display_name if u.profile else u.name,
-            item_based_paise=0,
-            equal_split_paise=0,
-            items=[],
+        user_lookup[u.id] = (u.name, u.profile.display_name if u.profile else u.name)
+        items_by_user[u.id] = []
+
+    line_items: list[LineItemData] = []
+    for item in cart_items:
+        payer_id = item.assigned_member_id if item.assigned_member_id is not None else item.added_by_user_id
+        if payer_id not in user_lookup:
+            payer = item.assigned_member if item.assigned_member_id is not None else item.added_by_user
+            user_lookup[payer_id] = (
+                payer.name,
+                payer.profile.display_name if payer.profile else payer.name,
+            )
+            items_by_user[payer_id] = []
+        items_by_user[payer_id].append(f"{item.quantity}x {item.menu_item.name}")
+        line_items.append(
+            LineItemData(
+                payer_member_id=payer_id,
+                unit_price_paise=item.unit_price_paise,
+                quantity=item.quantity,
+            )
         )
 
-    subtotal_paise = 0
-    for item in cart_items:
-        line_total = item.unit_price_paise * item.quantity
-        subtotal_paise += line_total
-        payer_id = item.assigned_member_id if item.assigned_member_id is not None else item.added_by_user_id
-
-        if payer_id not in member_map:
-            payer = item.assigned_member if item.assigned_member_id is not None else item.added_by_user
-            member_map[payer_id] = MemberContributionOut(
-                user_id=payer.id,
-                name=payer.name,
-                display_name=payer.profile.display_name if payer.profile else payer.name,
-                item_based_paise=0,
-                equal_split_paise=0,
-                items=[],
-            )
-
-        member_map[payer_id].item_based_paise += line_total
-        member_map[payer_id].items.append(f"{item.quantity}x {item.menu_item.name}")
-
-    contributions = list(member_map.values())
-    active_ids = [gm.user_id for gm in active_members]
-    if active_ids and subtotal_paise > 0:
-        base_share, remainder = divmod(subtotal_paise, len(active_ids))
-        for idx, uid in enumerate(active_ids):
-            member_map[uid].equal_split_paise = base_share + (1 if idx < remainder else 0)
-
-    return subtotal_paise, contributions
+    split_summary = calculate_member_splits(active_ids, line_items)
+    contributions = [
+        MemberContributionOut(
+            user_id=ms.user_id,
+            name=user_lookup[ms.user_id][0],
+            display_name=user_lookup[ms.user_id][1],
+            item_based_paise=ms.item_based_paise,
+            equal_split_paise=ms.equal_split_paise,
+            items=items_by_user.get(ms.user_id, []),
+        )
+        for ms in split_summary.member_splits
+    ]
+    return split_summary.subtotal_paise, contributions
 
 
 def build_cart_out(db: Session, group_id: int, cart: Cart | None) -> CartOut:

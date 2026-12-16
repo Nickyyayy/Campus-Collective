@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   api,
+  BudgetSummary,
   Cart as CartType,
   GroupDetail,
   Order,
@@ -26,6 +27,7 @@ export default function Cart({
 }: CartProps) {
   const [group, setGroup] = useState<GroupDetail | null>(null);
   const [cart, setCart] = useState<CartType | null>(null);
+  const [budget, setBudget] = useState<BudgetSummary | null>(null);
   const [pickupPoints, setPickupPoints] = useState<PickupPoint[]>([]);
   const [preview, setPreview] = useState<OrderPreview | null>(null);
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
@@ -37,13 +39,15 @@ export default function Cart({
     setLoading(true);
     setError(null);
     try {
-      const [gData, cData, pts] = await Promise.all([
+      const [gData, cData, bData, pts] = await Promise.all([
         api.getGroupDetail(groupId),
         api.getGroupCart(groupId),
+        api.getBudget(groupId),
         api.listPickupPoints(),
       ]);
       setGroup(gData);
       setCart(cData);
+      setBudget(bData);
       setPickupPoints(pts);
       if (selectedPickupPointId == null && pts.length > 0) {
         onSelectPickupPoint(pts[0].id);
@@ -70,6 +74,7 @@ export default function Cart({
     try {
       const updated = await api.updateCartItem(groupId, itemId, { quantity: newQty });
       setCart(updated);
+      setBudget(await api.getBudget(groupId));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update quantity.");
     } finally {
@@ -104,6 +109,7 @@ export default function Cart({
     try {
       const updated = await api.removeCartItem(groupId, itemId);
       setCart(updated);
+      setBudget(await api.getBudget(groupId));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to remove item.");
     } finally {
@@ -352,6 +358,24 @@ export default function Cart({
               <span className="muted">Total Group Bill</span>
               <span className="stat-value">{formatPaise(cart?.total_paise ?? 0)}</span>
             </div>
+
+            {budget && budget.has_budget && (
+              <div
+                className={`alert ${budget.cart_exceeds_budget ? "alert-warning" : "alert-info"}`}
+                style={{ marginBottom: 12 }}
+              >
+                <div>
+                  <strong>Budget ({budget.period}):</strong> {formatPaise(budget.amount_paise ?? 0)}{" "}
+                  · Remaining after cart:{" "}
+                  <strong>{formatPaise(budget.remaining_with_cart_paise ?? 0)}</strong>
+                </div>
+                {budget.warnings.map((w, i) => (
+                  <div key={i} className="small" style={{ marginTop: 4 }}>
+                    {w}
+                  </div>
+                ))}
+              </div>
+            )}
 
             <div className="row-wrap">
               <button

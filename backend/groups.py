@@ -139,7 +139,7 @@ def _recommendation_eligibility(group_type: str, completed_order_count: int) -> 
     if group_type == "TEMPORARY":
         return (
             True,
-            "Temporary group: Stage 2 recommendations will use currently joined members' "
+            "Temporary group: recommendations use currently joined members' "
             "preferences only (no persistent Group Food Memory).",
         )
     if completed_order_count == 0:
@@ -150,7 +150,7 @@ def _recommendation_eligibility(group_type: str, completed_order_count: int) -> 
         )
     return (
         True,
-        "Permanent group with completed order history: eligible for Stage 2 Group Food Memory recommendations.",
+        "Permanent group with completed order history: eligible for Group Food Memory recommendations.",
     )
 
 

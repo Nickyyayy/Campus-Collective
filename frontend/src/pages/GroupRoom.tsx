@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   api,
+  BudgetPeriod,
   BudgetSummary,
   Cart,
   GroupDetail,
   MenuItem,
   Order,
   PickupPoint,
+  RecommendationResponse,
   Restaurant,
 } from "../api";
 import {
@@ -44,6 +46,11 @@ export default function GroupRoom({
   const [history, setHistory] = useState<Order[]>([]);
   const [assignedByMenuId, setAssignedByMenuId] = useState<Record<number, string>>({});
   const [budgetInputRupees, setBudgetInputRupees] = useState("");
+  const [budgetPeriod, setBudgetPeriod] = useState<BudgetPeriod>("WEEKLY");
+  const [mealOccasion, setMealOccasion] = useState("");
+  const [seasonContext, setSeasonContext] = useState("");
+  const [recResult, setRecResult] = useState<RecommendationResponse | null>(null);
+  const [recLoading, setRecLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -70,6 +77,11 @@ export default function GroupRoom({
 
       if (budgetData.amount_paise != null) {
         setBudgetInputRupees(String(Math.round(budgetData.amount_paise / 100)));
+      }
+      if (budgetData.period === "ORDER" || budgetData.period === "WEEKLY" || budgetData.period === "MONTHLY") {
+        setBudgetPeriod(budgetData.period);
+      } else {
+        setBudgetPeriod(gData.group_type === "TEMPORARY" ? "ORDER" : "WEEKLY");
       }
       if (selectedPickupPointId == null && pointsData.length > 0) {
         onSelectPickupPoint(pointsData[0].id);
@@ -133,12 +145,50 @@ export default function GroupRoom({
     try {
       const res = await api.updateBudget(group.id, {
         amount_paise: Math.round(rupees * 100),
-        period: group.group_type === "TEMPORARY" ? "ORDER" : "WEEKLY",
+        period: budgetPeriod,
       });
       setBudget(res);
       setNotice("Group budget updated.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save budget.");
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleRequestRecommendations() {
+    if (!group || group.status !== "ACTIVE") return;
+    setError(null);
+    setRecLoading(true);
+    try {
+      const res = await api.requestRecommendations(group.id, {
+        meal_occasion: mealOccasion || undefined,
+        season: seasonContext || undefined,
+      });
+      setRecResult(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load group recommendations.");
+    } finally {
+      setRecLoading(false);
+    }
+  }
+
+  async function handleAddRecommendedItem(menuItemId: number, itemName: string) {
+    if (!group || group.status !== "ACTIVE") return;
+    setError(null);
+    setNotice(null);
+    setBusyAction(true);
+    try {
+      const updated = await api.addCartItem(group.id, {
+        menu_item_id: menuItemId,
+        quantity: 1,
+      });
+      setCart(updated);
+      const updatedBudget = await api.getBudget(group.id);
+      setBudget(updatedBudget);
+      setNotice(`Added recommended dish "${itemName}" to shared cart.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not add recommended item.");
     } finally {
       setBusyAction(false);
     }
@@ -198,7 +248,7 @@ export default function GroupRoom({
             Refresh
           </button>
           <button className="btn" onClick={onOpenFoodMemory}>
-            Food Memory (Stage 2)
+            Food Memory
           </button>
           <button className="btn btn-primary" onClick={onOpenCart}>
             Shared Cart ({cart?.item_count ?? 0}) · {formatPaise(cart?.total_paise ?? 0)}
@@ -228,6 +278,145 @@ export default function GroupRoom({
 
       <div className="split-layout">
         <div>
+          <div className="card" style={{ marginBottom: 18 }}>
+            <div className="row-between" style={{ marginBottom: 10 }}>
+              <div>
+                <h2 className="card-title" style={{ margin: 0 }}>
+                  Group Meal Recommendations
+                </h2>
+                <span className="small muted">
+                  Group-centric picks respecting every active member&apos;s allergies, diet &amp; budget.
+                </span>
+              </div>
+              <span className="badge badge-blue">
+                {group.group_type === "TEMPORARY"
+                  ? "Current Members Only"
+                  : group.completed_order_count === 0
+                  ? "Manual 1st Order"
+                  : "Memory + Current Members"}
+              </span>
+            </div>
+
+            {group.group_type === "PERMANENT" && group.completed_order_count === 0 ? (
+              <div className="alert alert-warning" style={{ marginBottom: 0 }}>
+                <strong>First Order Must Be Manually Selected:</strong> Permanent groups do not
+                generate AI recommendations with 0 completed orders. Pick dishes from the seeded
+                menus below and complete your first simulated checkout to seed Group Food Memory.
+              </div>
+            ) : (
+              <div>
+                <div className="row-wrap" style={{ marginBottom: 12 }}>
+                  <select
+                    className="select"
+                    style={{ width: "auto", minWidth: 165 }}
+                    value={mealOccasion}
+                    onChange={(e) => setMealOccasion(e.target.value)}
+                    disabled={isClosed}
+                  >
+                    <option value="">Meal: Auto (Local Time)</option>
+                    <option value="BREAKFAST">Breakfast</option>
+                    <option value="LUNCH">Lunch</option>
+                    <option value="SNACKS">Snacks</option>
+                    <option value="DINNER">Dinner</option>
+                    <option value="LATE_NIGHT">Late Night</option>
+                  </select>
+                  <select
+                    className="select"
+                    style={{ width: "auto", minWidth: 145 }}
+                    value={seasonContext}
+                    onChange={(e) => setSeasonContext(e.target.value)}
+                    disabled={isClosed}
+                  >
+                    <option value="">Season: Default</option>
+                    <option value="MONSOON">Monsoon</option>
+                    <option value="WINTER">Winter</option>
+                    <option value="SUMMER">Summer</option>
+                  </select>
+                  <button
+                    className="btn btn-primary"
+                    onClick={handleRequestRecommendations}
+                    disabled={isClosed || recLoading}
+                  >
+                    {recLoading ? "Scoring Group Options..." : "Get Group Recommendations"}
+                  </button>
+                </div>
+
+                {recResult && recResult.status === "NOT_ENOUGH_HISTORY" && (
+                  <div className="alert alert-warning" style={{ marginBottom: 0 }}>
+                    {recResult.eligibility_reason || recResult.reason}
+                  </div>
+                )}
+
+                {recResult && recResult.status === "NO_VALID_CANDIDATES" && (
+                  <div className="alert alert-warning" style={{ marginBottom: 0 }}>
+                    <strong>No Valid Candidates:</strong> {recResult.reason}
+                  </div>
+                )}
+
+                {recResult && recResult.status === "READY" && (
+                  <div>
+                    <div className="small muted" style={{ marginBottom: 10 }}>
+                      {recResult.reason} · Memory used:{" "}
+                      <strong>{recResult.memory_used ? "Yes" : "No"}</strong> · Engine:{" "}
+                      <strong>{recResult.engine_backend}</strong>
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                      {recResult.recommendations.map((rec) => (
+                        <div
+                          key={rec.menu_item_id}
+                          style={{
+                            border: "1px solid var(--border)",
+                            borderRadius: "var(--radius-sm)",
+                            padding: 12,
+                            background: "var(--bg)",
+                          }}
+                        >
+                          <div className="row-between" style={{ alignItems: "flex-start" }}>
+                            <div>
+                              <div className="row-wrap">
+                                <strong>{rec.name}</strong>
+                                <span className="small muted">from {rec.restaurant_name}</span>
+                                <span className="badge badge-green">
+                                  {Math.round(rec.group_score * 100)}% Group Match
+                                </span>
+                                {rec.budget_suitable ? (
+                                  <span className="badge badge-blue">Budget Fit</span>
+                                ) : null}
+                                {rec.repetition_penalized ? (
+                                  <span className="badge badge-amber">Recent Repeat</span>
+                                ) : null}
+                              </div>
+                              <p className="small muted" style={{ margin: "6px 0" }}>
+                                {rec.explanation}
+                              </p>
+                              <div className="row-wrap">
+                                {(rec.dietary_tags ?? []).map((tag) => (
+                                  <DietaryTagBadge key={tag} tag={tag} />
+                                ))}
+                              </div>
+                            </div>
+                            <div style={{ textAlign: "right", minWidth: 140 }}>
+                              <div style={{ fontWeight: 800, marginBottom: 6 }}>
+                                {formatPaise(rec.price_paise)}
+                              </div>
+                              <button
+                                className="btn btn-sm btn-primary"
+                                disabled={isClosed || busyAction}
+                                onClick={() => handleAddRecommendedItem(rec.menu_item_id, rec.name)}
+                              >
+                                + Add to Cart
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="card" style={{ marginBottom: 18 }}>
             <div className="row-between" style={{ marginBottom: 12 }}>
               <div>
@@ -427,18 +616,54 @@ export default function GroupRoom({
           </div>
 
           <div className="card">
-            <h2 className="card-title">Group Budget</h2>
-            <div className="small muted" style={{ marginBottom: 8 }}>
-              Completed spend: <strong>{formatPaise(budget?.completed_spent_paise ?? 0)}</strong> ·
-              Active cart: <strong>{formatPaise(budget?.active_cart_paise ?? 0)}</strong>
-              {budget?.has_budget && budget.remaining_with_cart_paise != null && (
-                <>
-                  {" "}
-                  · Remaining:{" "}
-                  <strong>{formatPaise(budget.remaining_with_cart_paise)}</strong>
-                </>
+            <div className="row-between" style={{ marginBottom: 8 }}>
+              <h2 className="card-title" style={{ margin: 0 }}>
+                Group Budget Intelligence
+              </h2>
+              {budget && (
+                <span
+                  className={`badge ${
+                    budget.affordability_status === "OVER_BUDGET"
+                      ? "badge-red"
+                      : budget.affordability_status === "NEAR_LIMIT"
+                      ? "badge-amber"
+                      : budget.affordability_status === "OK"
+                      ? "badge-green"
+                      : "badge-neutral"
+                  }`}
+                >
+                  {budget.affordability_status.replace(/_/g, " ")}
+                </span>
               )}
             </div>
+
+            <div className="small muted" style={{ marginBottom: 8, display: "flex", flexDirection: "column", gap: 3 }}>
+              <div>
+                Configured budget:{" "}
+                <strong>
+                  {budget?.has_budget && budget.amount_paise != null
+                    ? `${formatPaise(budget.amount_paise)} (${budget.period})`
+                    : "Not set"}
+                </strong>
+              </div>
+              <div>
+                Completed spend: <strong>{formatPaise(budget?.completed_spent_paise ?? 0)}</strong>{" "}
+                ({budget?.completed_order_count ?? 0} order(s)) · Avg order:{" "}
+                <strong>{formatPaise(budget?.average_order_paise ?? 0)}</strong>
+              </div>
+              <div>
+                Proposed cart: <strong>{formatPaise(budget?.active_cart_paise ?? 0)}</strong>
+                {budget?.has_budget && budget.remaining_with_cart_paise != null && (
+                  <>
+                    {" "}
+                    · Remaining:{" "}
+                    <strong>{formatPaise(budget.remaining_with_cart_paise)}</strong>
+                  </>
+                )}
+              </div>
+              {budget?.trend_note && <div>{budget.trend_note}</div>}
+            </div>
+
             <div className="row-wrap">
               <input
                 className="input"
@@ -450,6 +675,17 @@ export default function GroupRoom({
                 onChange={(e) => setBudgetInputRupees(e.target.value)}
                 disabled={isClosed}
               />
+              <select
+                className="select"
+                style={{ width: "auto" }}
+                value={budgetPeriod}
+                onChange={(e) => setBudgetPeriod(e.target.value as BudgetPeriod)}
+                disabled={isClosed}
+              >
+                <option value="ORDER">Per Order</option>
+                <option value="WEEKLY">Weekly</option>
+                <option value="MONTHLY">Monthly</option>
+              </select>
               <button
                 className="btn btn-sm"
                 onClick={handleSaveBudget}
@@ -461,7 +697,7 @@ export default function GroupRoom({
           </div>
 
           <div className="card">
-            <h2 className="card-title">Stage 2 Eligibility Preview</h2>
+            <h2 className="card-title">Recommendation Eligibility</h2>
             <p className="small muted" style={{ margin: 0 }}>
               {group.recommendation_eligibility_reason}
             </p>
