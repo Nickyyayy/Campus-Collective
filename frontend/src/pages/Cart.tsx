@@ -1,0 +1,427 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  api,
+  Cart as CartType,
+  GroupDetail,
+  Order,
+  OrderPreview,
+  PickupPoint,
+} from "../api";
+import { DietaryTagBadge, formatDateTime, formatPaise } from "../components/UiHelpers";
+
+interface CartProps {
+  groupId: number;
+  selectedPickupPointId: number | null;
+  onSelectPickupPoint: (id: number | null) => void;
+  onBackToGroupRoom: () => void;
+  onOrderCompleted: (order: Order) => Promise<void>;
+}
+
+export default function Cart({
+  groupId,
+  selectedPickupPointId,
+  onSelectPickupPoint,
+  onBackToGroupRoom,
+  onOrderCompleted,
+}: CartProps) {
+  const [group, setGroup] = useState<GroupDetail | null>(null);
+  const [cart, setCart] = useState<CartType | null>(null);
+  const [pickupPoints, setPickupPoints] = useState<PickupPoint[]>([]);
+  const [preview, setPreview] = useState<OrderPreview | null>(null);
+  const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadCart = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [gData, cData, pts] = await Promise.all([
+        api.getGroupDetail(groupId),
+        api.getGroupCart(groupId),
+        api.listPickupPoints(),
+      ]);
+      setGroup(gData);
+      setCart(cData);
+      setPickupPoints(pts);
+      if (selectedPickupPointId == null && pts.length > 0) {
+        onSelectPickupPoint(pts[0].id);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load shared cart.");
+    } finally {
+      setLoading(false);
+    }
+  }, [groupId, onSelectPickupPoint, selectedPickupPointId]);
+
+  useEffect(() => {
+    loadCart();
+  }, [loadCart]);
+
+  async function handleUpdateQty(itemId: number, newQty: number) {
+    if (newQty < 1) {
+      await handleRemove(itemId);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setPreview(null);
+    try {
+      const updated = await api.updateCartItem(groupId, itemId, { quantity: newQty });
+      setCart(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update quantity.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAssignMember(itemId: number, value: string) {
+    setBusy(true);
+    setError(null);
+    setPreview(null);
+    try {
+      const updated = await api.updateCartItem(
+        groupId,
+        itemId,
+        value
+          ? { assigned_member_id: Number(value) }
+          : { clear_assigned_member: true }
+      );
+      setCart(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update member assignment.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemove(itemId: number) {
+    setBusy(true);
+    setError(null);
+    setPreview(null);
+    try {
+      const updated = await api.removeCartItem(groupId, itemId);
+      setCart(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to remove item.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePreview() {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.previewOrder(groupId, selectedPickupPointId);
+      setPreview(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not generate order preview.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSimulatedCheckout() {
+    if (selectedPickupPointId == null) {
+      setError("Please select a campus pickup point.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const order = await api.placeSimulatedOrder(groupId, selectedPickupPointId);
+      setCompletedOrder(order);
+      setPreview(null);
+      await loadCart();
+      await onOrderCompleted(order);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Simulated checkout failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (loading && !cart) {
+    return <div className="card">Loading shared cart...</div>;
+  }
+
+  const isClosed = group ? group.status !== "ACTIVE" : false;
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Shared Group Cart</h1>
+          <p className="page-subtitle">
+            {group ? `${group.name} (${group.group_type})` : ""} · Backend-calculated item splits &amp;
+            simulated checkout
+          </p>
+        </div>
+        <div className="row-wrap">
+          <button className="btn" onClick={loadCart}>
+            Refresh Cart
+          </button>
+          <button className="btn btn-primary" onClick={onBackToGroupRoom}>
+            + Add More Items
+          </button>
+        </div>
+      </div>
+
+      {error && <div className="alert alert-error">{error}</div>}
+
+      {completedOrder && (
+        <div className="alert alert-success">
+          <strong>Simulated Order #{completedOrder.id} Completed!</strong> Total:{" "}
+          {formatPaise(completedOrder.total_paise)} · Pickup:{" "}
+          {completedOrder.pickup_point.name} · Completed at{" "}
+          {formatDateTime(completedOrder.completed_at)}.
+          <div className="small" style={{ marginTop: 6 }}>
+            Note: This was a local prototype simulated checkout — no real payment or Swiggy order
+            was placed.
+          </div>
+        </div>
+      )}
+
+      <div className="split-layout">
+        <div className="card">
+          <div className="row-between" style={{ marginBottom: 12 }}>
+            <h2 className="card-title" style={{ margin: 0 }}>
+              Cart Items ({cart?.item_count ?? 0})
+            </h2>
+            <span className="badge badge-orange">Group Total: {formatPaise(cart?.total_paise ?? 0)}</span>
+          </div>
+
+          {!cart || cart.items.length === 0 ? (
+            <div>
+              <p className="muted">Your shared cart is currently empty.</p>
+              <button className="btn btn-primary" onClick={onBackToGroupRoom}>
+                Browse Seeded Menus
+              </button>
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              {cart.items.map((item) => (
+                <div
+                  key={item.id}
+                  style={{
+                    border: "1px solid var(--border)",
+                    borderRadius: "var(--radius-sm)",
+                    padding: 14,
+                    background: "var(--bg)",
+                  }}
+                >
+                  <div className="row-between" style={{ alignItems: "flex-start" }}>
+                    <div>
+                      <div className="row-wrap">
+                        <strong>{item.menu_item_name}</strong>
+                        <span className="small muted">from {item.restaurant_name}</span>
+                      </div>
+                      <div className="row-wrap" style={{ marginTop: 6 }}>
+                        <span className="badge badge-blue">Added by {item.added_by_name}</span>
+                        <span className="badge badge-neutral">
+                          Assigned: {item.assigned_member_name ?? `${item.added_by_name} (default)`}
+                        </span>
+                        {item.dietary_tags.map((t) => (
+                          <DietaryTagBadge key={t} tag={t} />
+                        ))}
+                      </div>
+                    </div>
+
+                    <div style={{ textAlign: "right" }}>
+                      <div style={{ fontWeight: 800, fontSize: "1.02rem" }}>
+                        {formatPaise(item.line_total_paise)}
+                      </div>
+                      <div className="small muted">{formatPaise(item.unit_price_paise)} each</div>
+                    </div>
+                  </div>
+
+                  <hr className="divider" />
+
+                  <div className="row-between" style={{ flexWrap: "wrap" }}>
+                    <div className="row-wrap">
+                      <button
+                        className="btn btn-sm"
+                        disabled={isClosed || busy}
+                        onClick={() => handleUpdateQty(item.id, item.quantity - 1)}
+                      >
+                        −
+                      </button>
+                      <strong style={{ minWidth: 24, textAlign: "center" }}>{item.quantity}</strong>
+                      <button
+                        className="btn btn-sm"
+                        disabled={isClosed || busy}
+                        onClick={() => handleUpdateQty(item.id, item.quantity + 1)}
+                      >
+                        +
+                      </button>
+
+                      <select
+                        className="select"
+                        style={{ width: "auto", padding: "5px 9px", fontSize: "0.82rem" }}
+                        value={item.assigned_member_id ? String(item.assigned_member_id) : ""}
+                        onChange={(e) => handleAssignMember(item.id, e.target.value)}
+                        disabled={isClosed || busy}
+                      >
+                        <option value="">Assigned to: {item.added_by_name} (default)</option>
+                        {group?.members.map((m) => (
+                          <option key={m.user_id} value={String(m.user_id)}>
+                            Assigned to: {m.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <button
+                      className="btn btn-sm btn-danger"
+                      disabled={isClosed || busy}
+                      onClick={() => handleRemove(item.id)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div className="card">
+            <h2 className="card-title">Individual Contributions</h2>
+            <p className="small muted" style={{ marginTop: 0 }}>
+              Primary split: <strong>Item-based</strong> (assigned member or who added). Equal split
+              is shown for reference.
+            </p>
+            {cart && cart.member_contributions.length > 0 ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {cart.member_contributions.map((c) => (
+                  <div
+                    key={c.user_id}
+                    style={{
+                      padding: 10,
+                      borderRadius: "var(--radius-sm)",
+                      background: "var(--bg)",
+                      border: "1px solid var(--border)",
+                    }}
+                  >
+                    <div className="row-between">
+                      <strong>{c.name}</strong>
+                      <strong>{formatPaise(c.item_based_paise)}</strong>
+                    </div>
+                    <div className="small muted">
+                      Equal split ref: {formatPaise(c.equal_split_paise)}
+                    </div>
+                    {c.items.length > 0 && (
+                      <div className="small muted" style={{ marginTop: 4 }}>
+                        {c.items.join(", ")}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="small muted">No contributions yet.</p>
+            )}
+          </div>
+
+          <div className="card">
+            <h2 className="card-title">Pickup &amp; Simulated Checkout</h2>
+            <div className="field">
+              <label htmlFor="cart-pickup">Common Campus Pickup Point</label>
+              <select
+                id="cart-pickup"
+                className="select"
+                value={selectedPickupPointId ?? ""}
+                onChange={(e) =>
+                  onSelectPickupPoint(e.target.value ? Number(e.target.value) : null)
+                }
+                disabled={isClosed}
+              >
+                {pickupPoints.map((pt) => (
+                  <option key={pt.id} value={pt.id}>
+                    {pt.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="row-between" style={{ marginBottom: 12 }}>
+              <span className="muted">Total Group Bill</span>
+              <span className="stat-value">{formatPaise(cart?.total_paise ?? 0)}</span>
+            </div>
+
+            <div className="row-wrap">
+              <button
+                className="btn"
+                style={{ flex: 1 }}
+                disabled={isClosed || busy}
+                onClick={handlePreview}
+              >
+                Preview Order
+              </button>
+              <button
+                className="btn btn-primary"
+                style={{ flex: 1 }}
+                disabled={isClosed || busy || !cart || cart.items.length === 0}
+                onClick={handleSimulatedCheckout}
+              >
+                Simulated Checkout
+              </button>
+            </div>
+            <p className="small muted" style={{ marginBottom: 0, marginTop: 10 }}>
+              Prototype notice: Checkout is simulated locally and does not process real payments.
+            </p>
+          </div>
+
+          {preview && (
+            <div className="card">
+              <div className="row-between" style={{ marginBottom: 8 }}>
+                <h2 className="card-title" style={{ margin: 0 }}>
+                  Order Preview
+                </h2>
+                <span className={`badge ${preview.can_checkout ? "badge-green" : "badge-red"}`}>
+                  {preview.can_checkout ? "Ready for Simulated Checkout" : "Blocked"}
+                </span>
+              </div>
+
+              <div className="small muted" style={{ marginBottom: 8 }}>
+                Pickup: <strong>{preview.pickup_point?.name ?? "None selected"}</strong> · Total:{" "}
+                <strong>{formatPaise(preview.total_paise)}</strong>
+              </div>
+
+              {preview.validation_errors.length > 0 && (
+                <div className="alert alert-error">
+                  {preview.validation_errors.map((e, i) => (
+                    <div key={i}>{e}</div>
+                  ))}
+                </div>
+              )}
+
+              {preview.budget_warnings.length > 0 && (
+                <div className="alert alert-warning">
+                  {preview.budget_warnings.map((w, i) => (
+                    <div key={i}>{w}</div>
+                  ))}
+                </div>
+              )}
+
+              {preview.dietary_warnings.length > 0 && (
+                <div className="alert alert-warning">
+                  <strong>Dietary &amp; Allergy Checks:</strong>
+                  {preview.dietary_warnings.map((dw, i) => (
+                    <div key={i}>
+                      [{dw.severity}] {dw.menu_item_name}: {dw.reason}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

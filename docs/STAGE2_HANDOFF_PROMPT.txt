@@ -1,0 +1,206 @@
+================================================================================
+SWIGGY CAMPUS COLLECTIVE — STAGE 2 CODING AGENT HANDOFF PROMPT & ARCHITECTURE SPEC
+================================================================================
+Date: 2026-12-16
+Workspace Root: f:\NICKY\Codes\github\Campus Collective\THE PROJEXT
+Status: STAGE 1 COMPLETE (Foundation + Collective) -> READY FOR STAGE 2
+
+--------------------------------------------------------------------------------
+PART 1: COPY-PASTE PROMPT FOR THE NEXT AI CODING AGENT
+--------------------------------------------------------------------------------
+
+You are the lead full-stack + C++ developer taking over **Swiggy Campus Collective** for **Stage 2: Intelligence, C++17 Engine, Group Food Memory & Polish**.
+
+Stage 1 (Foundation + Collective ordering) is already built, seeded, and passing automated tests in this repository. Before modifying any file, inspect the existing codebase, `docs/architecture.md`, `docs/api_contracts.md`, and this handoff file (`docs/STAGE2_HANDOFF_PROMPT.txt`).
+
+Your mission is to implement **Stage 2 (Pillar B — Budget Intelligence + AI Food Companion + C++17 pybind11 engine)** on top of the existing Stage 1 foundation WITHOUT breaking any Stage 1 API contracts, database tables, or product rules.
+
+Follow these strict rules:
+1. Inspect existing files before modifying them; preserve Stage 1 behavior and tests.
+2. Keep the local-only architecture: React + TypeScript + Vite (`http://localhost:5173`), FastAPI + SQLAlchemy + SQLite (`http://localhost:8000`), and C++17 + CMake + pybind11 compiled as a Python extension imported inside FastAPI (do NOT create a separate C++ server, PostgreSQL, or Docker).
+3. Keep all monetary calculations in integer **paise** (`100 paise = ₹1`) in both Python and C++.
+4. Never violate the core product rules:
+   - `TEMPORARY` groups NEVER create or retain persistent Group Food Memory; recommendations use currently joined active members' preferences/restrictions only.
+   - `PERMANENT` groups have a **manual first order** (0 completed orders => `status: "NOT_ENOUGH_HISTORY"`, `memory_used: false`, `recommendations: []`). After the first completed order seeds Group Food Memory, recommendations become eligible from the second order onward.
+   - Only `COMPLETED` orders feed Group Food Memory and completed-order spending summaries. Cancelled or incomplete orders must never influence them.
+   - All recommendations are strictly **group-centric** (never expose an individual's private profile as the target).
+   - Current active members' allergies and dietary restrictions are **hard exclusions** that historical Group Food Memory must never override.
+   - LLM explanations (`backend/ai_service.py`) may only explain already-ranked candidate IDs returned by the deterministic/C++ pipeline; never let an LLM invent restaurants, menu items, prices, or availability. Always support `AI_PROVIDER=none` with a clean deterministic fallback.
+   - Clearly label demo data, simulated checkout, and simulated collective milestones in the UI.
+5. Add automated tests (pytest + C++ unit/edge-case tests) using an isolated temporary SQLite test database (never mutate `data/campus.db` during tests), verify the frontend TypeScript/Vite build (`npm.cmd run build`), and verify both servers run locally.
+
+--------------------------------------------------------------------------------
+PART 2: WHAT IS ALREADY DONE (STAGE 1 INVENTORY)
+--------------------------------------------------------------------------------
+
+### A. Verified Environment & Tooling (Windows)
+- Python 3.13.3 virtual environment at `.venv/` (`.\.venv\Scripts\python.exe`).
+- Node.js `v26.15.0` and npm `11.21.3` installed at `C:\Program Files\nodejs\` (use `npm.cmd` in PowerShell if ExecutionPolicy blocks `npm.ps1`).
+- Backend dependencies in `requirements.txt`: `fastapi`, `uvicorn[standard]`, `sqlalchemy`, `pydantic`, `python-dotenv`, `httpx`, `pytest`.
+- Frontend dependencies in `frontend/package.json`: `react` 19, `react-dom` 19, `vite` 6, `typescript` 5.7, `@vitejs/plugin-react`.
+- Local `.env` created from `.env.example` (`APP_ENV=local`, `DATABASE_URL=sqlite:///./data/campus.db`, `FRONTEND_ORIGIN=http://localhost:5173`, `AI_PROVIDER=none`).
+- Seeded SQLite database initialized at `data/campus.db`.
+
+### B. Complete Repository Layout Implemented
+Root:
+- `.env`, `.env.example`, `.gitignore`, `requirements.txt`, `README.md`, `start_app.bat`
+
+Backend (`backend/`):
+- `backend/__init__.py` — Package marker.
+- `backend/database.py` — SQLAlchemy engine, SQLite `PRAGMA foreign_keys=ON` listener on every connection, `SessionLocal`, `Base`, `get_db`, `init_db`.
+- `backend/models.py` — Complete 16-table ORM schema for both Stage 1 and Stage 2:
+  1. `users` (`id`, `username`, `name`, `email`, `password_hash`, `created_at`)
+  2. `student_profiles` (`id`, `user_id`, `campus_name`, `year_section`, `display_name`)
+  3. `food_preferences` (`id`, `user_id`, `cuisine_preferences`, `dietary_tags`, `allergy_tags`, `dislikes`, `updated_at`) — JSON text lists
+  4. `groups` (`id`, `name`, `group_type` [TEMPORARY|PERMANENT], `join_code`, `created_by`, `status` [ACTIVE|CLOSED|EXPIRED], `created_at`, `expires_at`, `closed_at`)
+  5. `group_members` (`id`, `group_id`, `user_id`, `role`, `joined_at`, `left_at`, `is_active` + SQLite partial unique index `uq_active_group_member` on `(group_id, user_id) WHERE is_active = 1`)
+  6. `budgets` (`id`, `scope_type` [USER|GROUP], `scope_id`, `amount_paise`, `period`, `start_date`, `end_date`, `updated_at`)
+  7. `restaurants` (`id`, `name`, `cuisine`, `description`, `is_demo_data`)
+  8. `menu_items` (`id`, `restaurant_id`, `name`, `description`, `category`, `price_paise`, `dietary_tags`, `is_available`)
+  9. `carts` (`id`, `group_id`, `status` [ACTIVE|CHECKED_OUT|CANCELLED], `created_at`, `updated_at`)
+  10. `cart_items` (`id`, `cart_id`, `menu_item_id`, `added_by_user_id`, `quantity`, `unit_price_paise` snapshot, `assigned_member_id`, `notes`, `created_at`)
+  11. `pickup_points` (`id`, `name`, `description`, `is_active`)
+  12. `orders` (`id`, `group_id`, `cart_id`, `placed_by_user_id`, `status` [COMPLETED|CANCELLED|PENDING], `subtotal_paise`, `total_paise`, `pickup_point_id`, `is_simulated`, `created_at`, `completed_at`)
+  13. `order_members` (`id`, `order_id`, `user_id`, `contribution_paise`, `item_summary_json`)
+  14. `spending_records` (`id`, `group_id`, `order_id`, `user_id`, `amount_paise`, `created_at`)
+  15. `group_preferences` (`id`, `group_id`, `preference_key`, `preference_value`, `updated_at`)
+  16. `group_food_memory` (`id`, `group_id`, `completed_order_count`, `cuisine_summary_json`, `dish_summary_json`, `restaurant_summary_json`, `spending_summary_json`, `meal_time_summary_json`, `recent_choices_json`, `updated_at`)
+- `backend/schemas.py` — Pydantic v2 schemas for all Stage 1 + Stage 2 endpoints.
+- `backend/auth.py` — Implemented:
+  - `GET /api/v1/users/demo-accounts`
+  - `POST /api/v1/auth/demo-login`
+  - `GET /api/v1/users/me`
+  - `PUT /api/v1/users/preferences`
+  - Uses `X-Demo-User-Id` or `Authorization: Bearer demo-user-<id>` header.
+- `backend/groups.py` — Implemented:
+  - `GET /api/v1/groups`
+  - `POST /api/v1/groups` (unique 6-char uppercase `join_code`, auto-creates `ACTIVE` cart, optional initial `Budget`, sets 12h `expires_at` for `TEMPORARY`)
+  - `POST /api/v1/groups/join` (rejects `CLOSED`/`EXPIRED` with 400; rejects duplicate active membership with 409)
+  - `GET /api/v1/groups/{group_id}` (includes active members' preferences + `recommendation_eligible` flag/reason)
+  - `POST /api/v1/groups/{group_id}/close` (closes `TEMPORARY` groups and cancels open cart; rejects `PERMANENT` groups with 400)
+- `backend/cart.py` — Implemented:
+  - `GET /api/v1/groups/{group_id}/cart`
+  - `POST /api/v1/groups/{group_id}/cart/items`
+  - `PATCH /api/v1/groups/{group_id}/cart/items/{item_id}`
+  - `DELETE /api/v1/groups/{group_id}/cart/items/{item_id}`
+  - `GET /api/v1/groups/{group_id}/cart/split` (backend integer-paise item-based primary split + equal-split secondary reference)
+- `backend/budget.py` — Implemented:
+  - `GET /api/v1/groups/{group_id}/budget` (sums `COMPLETED` orders + active cart + basic >85% / over-budget warnings)
+  - `PUT /api/v1/groups/{group_id}/budget`
+- `backend/orders.py` — Implemented:
+  - `GET /api/v1/restaurants`
+  - `GET /api/v1/restaurants/{restaurant_id}/menu`
+  - `GET /api/v1/pickup-points`
+  - `POST /api/v1/groups/{group_id}/orders/preview` (validates active group, non-empty cart, item availability, pickup point, budget warnings, and active-member allergy/dietary warnings — `BLOCKING` on assigned items, `WARNING` on unassigned items)
+  - `POST /api/v1/groups/{group_id}/orders` (simulated checkout creating `COMPLETED` order, `order_members`, `spending_records`, marking cart `CHECKED_OUT`, and opening a fresh `ACTIVE` cart for `PERMANENT` groups)
+  - `GET /api/v1/groups/{group_id}/history`
+  - `GET /api/v1/orders/recent`
+- `backend/food_memory.py` — Stage 1 stub (`GET /api/v1/groups/{group_id}/food-memory` returning `NOT_IMPLEMENTED` or `NOT_APPLICABLE_TEMPORARY`).
+- `backend/recommendations.py` — Stage 1 contract stub (`POST /api/v1/groups/{group_id}/recommendations` returning `NOT_ENOUGH_HISTORY` for 0-order permanent groups or `NOT_IMPLEMENTED`; `GET /api/v1/groups/{group_id}/rewards` returning `NOT_IMPLEMENTED`).
+- `backend/ai_service.py` — Stage 2 placeholder (`ExplanationCandidate` + `explain_candidates_fallback`).
+- `backend/seed.py` — Idempotent seeder (`python -m backend.seed`): 5 demo users (`aarav`, `diya`, `rohan`, `meera`, `kabir`), 5 demo restaurants, 20 menu items, 4 pickup points.
+- `backend/tests/test_stage1.py` — 6 automated pytest tests covering DB init/FK/seed idempotency, demo login/preferences, group creation/join/duplicate/close, permanent recommendation eligibility contract, cart splits/budget/preview/empty-cart rejection/checkout/history, and assigned allergy blocking.
+
+C++ Skeleton (`cpp_engine/`):
+- `cpp_engine/engine.h`, `cpp_engine/engine.cpp`, `cpp_engine/CMakeLists.txt` — C++17 placeholder header/library structs only (not yet compiled or bound to Python).
+
+Frontend (`frontend/`):
+- `frontend/src/api.ts` — Typed fetch client using per-tab `sessionStorage` (`campus_collective_demo_user_id` -> `X-Demo-User-Id`) for multi-session demos.
+- `frontend/src/components/DemoLogin.tsx` — Seeded demo student selector.
+- `frontend/src/components/UiHelpers.tsx` — INR paise formatter (`formatPaise`), timestamps, group/dietary badges.
+- `frontend/src/pages/Dashboard.tsx` — Welcome header, quick create/join, active groups, recent completed orders, group spend summary, editable user preferences/allergies/dislikes.
+- `frontend/src/pages/Groups.tsx` — Create `TEMPORARY`/`PERMANENT` group, join via code, list user's groups.
+- `frontend/src/pages/GroupRoom.tsx` — Group header/join code, active members + dietary tags, restaurant & menu browser with member assignment, pickup-point selector, budget editor, completed order history, and close-temporary-group action.
+- `frontend/src/pages/Cart.tsx` — Shared cart items, quantity `+/-`, member assignment, remove, backend item-based + equal-split contributions, pickup-point selection, order preview (budget & dietary warnings), and Simulated Checkout.
+- `frontend/src/pages/FoodMemory.tsx` — Stage 1 placeholder + recommendation contract check button.
+- `frontend/src/App.tsx` — Navigation shell across all 5 screens + demo user switcher.
+
+Docs (`docs/`):
+- `docs/architecture.md`, `docs/api_contracts.md`, `docs/STAGE2_HANDOFF_PROMPT.txt`.
+
+### C. Current Verification Status
+- `.\.venv\Scripts\python.exe -m pytest -q` -> **6 passed** (isolated `tmp_path` SQLite DB).
+- `cd frontend; npm.cmd run build` -> **`tsc && vite build` passed** (37 modules).
+- Live HTTP smoke check on `127.0.0.1:8000` and `localhost:5173` -> `health=ok`, `docs=200`, `restaurants=5`, `frontend=200`.
+
+--------------------------------------------------------------------------------
+PART 3: WHAT IS LEFT TO DO (STAGE 2 IMPLEMENTATION PLAN)
+--------------------------------------------------------------------------------
+
+### Task 1: Implement C++17 Computation Engine (`cpp_engine/` + Python integration)
+Files: `cpp_engine/engine.h`, `cpp_engine/engine.cpp`, `cpp_engine/CMakeLists.txt`, `requirements.txt` (add `pybind11` if building via pip/scikit-build or system CMake)
+Requirements:
+1. Keep all monetary inputs/outputs as `long long` / `int64_t` integer paise; floating-point is only for scores (`double`/`float`). C++ must NEVER access SQLite or make network calls.
+2. Implement 4 core computational functions:
+   - `check_budget_feasibility(budget_paise, candidate_prices_paise)` -> `{feasible, remaining_paise, utilization_ratio}`
+   - `score_preference_compatibility(candidate_tags, candidate_cuisine, member_preferences_vectors)` -> group compatibility `double` score (rewarding shared preferences, avoiding single-member bias)
+   - `rank_candidates(candidates_feature_records)` -> sorted candidate IDs with composite scores combining preference compatibility, budget/price fit, meal-occasion suitability, and repetition penalty from Group Food Memory
+   - `calculate_member_splits(line_items, active_member_ids)` -> exact integer-paise item-based totals and remainder-distributed equal-split totals
+3. Expose functions to Python via `pybind11` (`campus_engine` extension module) built with CMake + MinGW/MSVC (note: `C:\MinGW\bin` is present in PATH on this machine; verify compiler + CMake availability before building).
+4. Add a clean Python wrapper module or fallback adapter in `backend/` so the compiled C++ extension is used when available and parity-tested, while keeping Stage 1 tests passing.
+5. Add C++ / Python-binding unit tests for edge cases: empty carts, zero members, zero budget, duplicate items, and exact-budget totals.
+
+### Task 2: Implement Group Food Memory (`backend/food_memory.py` + `backend/orders.py` hook + `frontend/src/pages/FoodMemory.tsx`)
+Requirements:
+1. Implement `rebuild_group_food_memory(db: Session, group_id: int)` in `backend/food_memory.py`:
+   - Enforce rule: if `group.group_type == "TEMPORARY"`, do NOT create or update `group_food_memory` (delete if somehow present and return `NOT_APPLICABLE_TEMPORARY`).
+   - For `PERMANENT` groups, query ONLY `Order` rows where `group_id == group.id` AND `status == "COMPLETED"` (join `Cart` -> `CartItem` -> `MenuItem` -> `Restaurant` and `OrderMember`).
+   - Compute and upsert the `GroupFoodMemory` row:
+     - `completed_order_count`
+     - `cuisine_summary_json`: frequency / share by cuisine
+     - `dish_summary_json`: top dishes ordered, counts, repetition flags
+     - `restaurant_summary_json`: frequency by restaurant
+     - `spending_summary_json`: `total_spent_paise`, `avg_order_paise`, `min_order_paise`, `max_order_paise`
+     - `meal_time_summary_json`: bucket `completed_at` into breakfast/lunch/snacks/dinner/late-night
+     - `recent_choices_json`: last N completed orders/dishes for variety/repetition penalties
+2. Hook `rebuild_group_food_memory(db, group.id)` into `place_simulated_order` in `backend/orders.py` right after committing/creating a completed order for `PERMANENT` groups (plus expose a rebuild helper/endpoint if needed so memory is always rebuildable from orders).
+3. Update `GET /api/v1/groups/{group_id}/food-memory` schema & route (`backend/schemas.py`, `backend/food_memory.py`) to return `status: "READY"`, `memory_available: True` (once >= 1 completed permanent order exists), and the structured summary fields.
+4. Update `frontend/src/pages/FoodMemory.tsx` and `frontend/src/api.ts` to render real permanent-group summaries: completed order count, favorite cuisines & dishes, repeated restaurants, spending average/range, common meal times, and recent choices—while continuing to clearly explain that temporary groups do not keep memory and permanent groups with 0 orders have no history yet.
+
+### Task 3: Implement Group Recommendation Engine (`backend/recommendations.py` + `GroupRoom.tsx`)
+Requirements:
+1. Update `POST /api/v1/groups/{group_id}/recommendations` (keeping the exact Stage 1 response shape: `status`, `eligibility_reason`, `memory_used`, `generated_at`, `recommendations`, `reason`):
+   - Step 1: Load active group members (`GroupMember.is_active == True`) and their current `FoodPreference` records.
+   - Step 2: Enforce eligibility:
+     - `PERMANENT` with `completed_order_count == 0` -> return `status: "NOT_ENOUGH_HISTORY"`, `memory_used: False`, `recommendations: []`.
+     - `PERMANENT` with `completed_order_count >= 1` -> load `GroupFoodMemory`, set `memory_used: True`.
+     - `TEMPORARY` -> `memory_used: False`, use current active members' preferences/restrictions only.
+   - Step 3: Fetch available seeded `MenuItem` candidates.
+   - Step 4: Apply **hard safety exclusions** (active members' allergies such as `PEANUTS`/`DAIRY`/`SHELLFISH`, plus strict dietary exclusions such as `VEG` excluding `NON_VEG` and `VEGAN` excluding `NON_VEG`/`CONTAINS_DAIRY` when all or relevant members require it—clearly document group-level hard-exclusion rule) and active group budget constraints.
+   - Step 5: If 0 candidates remain -> return `status: "NO_VALID_CANDIDATES"`, `recommendations: []`.
+   - Step 6: Call the C++17 matching & ranking functions (`cpp_engine`) with candidate features, member signals, budget context, meal occasion (`breakfast`/`lunch`/`dinner`/`snacks` from request or current time), and Group Food Memory repetition signals.
+   - Step 7: Call `backend/ai_service.py` to attach concise explanations for ONLY the ranked candidate IDs.
+   - Step 8: Return `status: "READY"` with top ranked `RecommendationItemOut` items (`menu_item_id`, `name`, `restaurant_name`, `price_paise`, `group_score`, `explanation`).
+2. Update `frontend/src/pages/GroupRoom.tsx` to add a **Group Recommendations** panel:
+   - Shows permanent first-order manual lock notice before order 1.
+   - Allows selecting `meal_occasion` and clicking "Get Group Recommendations" once eligible.
+   - Displays ranked dishes, compatibility score, AI/deterministic explanation, and a one-click "+ Add to Shared Cart" button.
+
+### Task 4: Implement AI Explanation Adapter (`backend/ai_service.py`)
+Requirements:
+1. Keep `AI_PROVIDER` (`none` | `gemini` | `openai` or compatible HTTP adapter) and `AI_API_KEY` read from `.env`.
+2. When `AI_PROVIDER=none` or `AI_API_KEY` is empty or any network/API error occurs: return deterministic `explain_candidates_fallback(...)` explanations cleanly without failing the request.
+3. When an LLM provider is configured:
+   - Pass ONLY the already-ranked candidate list (IDs, names, restaurant names, prices, tags) and sanitized group context (dietary summary, meal occasion, budget fit—never invent candidates).
+   - Validate that the LLM response maps strictly to the provided `menu_item_id`s; fall back deterministically for any missing or invalid candidate ID.
+
+### Task 5: Budget Intelligence & Simulated Collective Rewards
+Files: `backend/budget.py`, `backend/recommendations.py`, `backend/schemas.py`, `frontend/src/pages/Dashboard.tsx`, `frontend/src/pages/GroupRoom.tsx`
+Requirements:
+1. Enhance `GET /api/v1/groups/{group_id}/budget` with:
+   - `completed_order_count`, `average_order_paise`, and richer affordability guidance (e.g., per-member estimated spend, budget utilization percentage).
+2. Implement `GET /api/v1/groups/{group_id}/rewards`:
+   - Compute simulated collective milestone progress from completed orders (e.g., "First Collective Order", "3-Order Campus Squad", "5-Order Regulars", clearly labeled as simulated prototype milestones—no real wallet/redemption).
+3. Display budget intelligence stats and collective milestone badge/progress in `GroupRoom.tsx` / `Dashboard.tsx`.
+
+### Task 6: Stage 2 Automated Tests, Docs & Final Acceptance Verification
+1. Add `backend/tests/test_stage2.py` testing:
+   - Permanent group 1st order returns `NOT_ENOUGH_HISTORY`, completing 1st order seeds `group_food_memory`, 2nd order recommendation request returns `READY` with `memory_used=True`.
+   - Temporary group completion does NOT create `group_food_memory`, and recommendations run with `memory_used=False`.
+   - Cancelled/incomplete orders do NOT modify `group_food_memory` or completed-order budget spending.
+   - Active member allergy/dietary hard exclusions cannot be overridden by Group Food Memory.
+   - C++17 pybind11 engine functions match Python expectations on edge cases (empty cart, zero members, zero budget, exact-budget totals).
+   - `ai_service` deterministic fallback when `AI_PROVIDER=none` or provider fails.
+   - Collective rewards milestone progression.
+2. Update `README.md`, `docs/architecture.md`, and `docs/api_contracts.md` with C++ build instructions (Windows PowerShell + CMake) and Stage 2 API response examples.
+3. Run full test suite (`.\.venv\Scripts\python.exe -m pytest -q`), frontend build (`npm.cmd run build`), and end-to-end two-browser-session acceptance verification.
