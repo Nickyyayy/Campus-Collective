@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -230,7 +230,12 @@ def set_group_budget(
     db: Session = Depends(get_db),
 ) -> BudgetSummaryOut:
     """Create or update a group's budget in integer paise."""
-    get_group_or_404(db, group_id)
+    group = get_group_or_404(db, group_id)
+    if group.status != "ACTIVE":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Group '{group.name}' is {group.status}; budget cannot be updated.",
+        )
     require_group_member(db, group_id, current_user.id, active_only=True)
 
     budget = db.scalars(

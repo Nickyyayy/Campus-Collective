@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, joinedload
 
 from backend.auth import _parse_json_list, get_current_user
@@ -27,6 +27,7 @@ from backend.models import (
     SpendingRecord,
     User,
 )
+from backend.rewards import sync_group_rewards
 from backend.schemas import (
     DietaryWarningOut,
     MenuItemOut,
@@ -78,28 +79,22 @@ def _evaluate_dietary_warnings(
             is_direct = item.assigned_member_id == gm.user_id
             severity = "BLOCKING" if is_direct else "WARNING"
 
-            if "PEANUTS" in member_allergies and "CONTAINS_PEANUTS" in item_tags:
-                warnings.append(
-                    DietaryWarningOut(
-                        severity=severity,
-                        member_user_id=gm.user_id,
-                        member_name=gm.user.name,
-                        menu_item_id=item.menu_item_id,
-                        menu_item_name=item.menu_item.name,
-                        reason=f"{gm.user.name} has a PEANUTS allergy and this dish contains peanuts.",
+            for allergy in sorted(member_allergies):
+                allergen_tag = f"CONTAINS_{allergy}"
+                if allergen_tag in item_tags:
+                    warnings.append(
+                        DietaryWarningOut(
+                            severity=severity,
+                            member_user_id=gm.user_id,
+                            member_name=gm.user.name,
+                            menu_item_id=item.menu_item_id,
+                            menu_item_name=item.menu_item.name,
+                            reason=(
+                                f"{gm.user.name} has a {allergy} allergy and this dish "
+                                f"contains {allergy.lower().replace('_', ' ')}."
+                            ),
+                        )
                     )
-                )
-            if "DAIRY" in member_allergies and "CONTAINS_DAIRY" in item_tags:
-                warnings.append(
-                    DietaryWarningOut(
-                        severity=severity,
-                        member_user_id=gm.user_id,
-                        member_name=gm.user.name,
-                        menu_item_id=item.menu_item_id,
-                        menu_item_name=item.menu_item.name,
-                        reason=f"{gm.user.name} has a DAIRY allergy and this dish contains dairy.",
-                    )
-                )
             if "VEG" in member_diet and "NON_VEG" in item_tags:
                 warnings.append(
                     DietaryWarningOut(
@@ -120,6 +115,17 @@ def _evaluate_dietary_warnings(
                         menu_item_id=item.menu_item_id,
                         menu_item_name=item.menu_item.name,
                         reason=f"{gm.user.name} follows a VEGAN diet while this item is non-vegan.",
+                    )
+                )
+            if "GLUTEN_FREE" in member_diet and "GLUTEN_FREE" not in item_tags:
+                warnings.append(
+                    DietaryWarningOut(
+                        severity=severity,
+                        member_user_id=gm.user_id,
+                        member_name=gm.user.name,
+                        menu_item_id=item.menu_item_id,
+                        menu_item_name=item.menu_item.name,
+                        reason=f"{gm.user.name} requires GLUTEN_FREE items and this dish is not tagged GLUTEN_FREE.",
                     )
                 )
     return warnings
@@ -228,6 +234,11 @@ def list_pickup_points(db: Session = Depends(get_db)) -> list[PickupPointOut]:
     return [_pickup_to_out(pt) for pt in pts]
 
 
+def _format_inr(paise: int) -> str:
+    rupees = paise / 100
+    return f"₹{rupees:.0f}" if paise % 100 == 0 else f"₹{rupees:.2f}"
+
+
 def _build_order_preview(
     db: Session,
     group: Group,
@@ -236,6 +247,7 @@ def _build_order_preview(
     cart = get_or_create_active_cart(db, group, create_if_missing=False)
     cart_out = build_cart_out(db, group.id, cart)
     validation_errors: list[str] = []
+    price_change_warnings: list[str] = []
 
     if group.status != "ACTIVE":
         validation_errors.append(f"Group is {group.status} and cannot place new orders.")
@@ -243,9 +255,34 @@ def _build_order_preview(
     if cart is None or not cart.items:
         validation_errors.append("Shared cart is empty. Add at least one item before checkout.")
 
+    active_member_ids = set(
+        db.scalars(
+            select(GroupMember.user_id).where(
+                GroupMember.group_id == group.id,
+                GroupMember.is_active.is_(True),
+            )
+        ).all()
+    )
+
     for ci in cart.items if cart else []:
         if not ci.menu_item.is_available:
             validation_errors.append(f"'{ci.menu_item.name}' is no longer available.")
+        current_price = int(ci.menu_item.price_paise)
+        snapshot_price = int(ci.unit_price_paise)
+        if current_price != snapshot_price:
+            msg = (
+                f"Price changed for '{ci.menu_item.name}' "
+                f"({_format_inr(snapshot_price)} → {_format_inr(current_price)}). "
+                "Sync cart prices before checkout."
+            )
+            price_change_warnings.append(msg)
+            validation_errors.append(msg)
+        if ci.assigned_member_id is not None and ci.assigned_member_id not in active_member_ids:
+            assignee_label = ci.assigned_member.name if ci.assigned_member else f"User #{ci.assigned_member_id}"
+            validation_errors.append(
+                f"'{ci.menu_item.name}' is assigned to {assignee_label}, who is no longer an active member. "
+                "Reassign or remove it before checkout."
+            )
 
     pickup_point: Optional[PickupPoint] = None
     if pickup_point_id is None:
@@ -279,6 +316,7 @@ def _build_order_preview(
         subtotal_paise=cart_out.subtotal_paise,
         total_paise=cart_out.total_paise,
         budget_warnings=budget_summary.warnings,
+        price_change_warnings=price_change_warnings,
         dietary_warnings=dietary_warnings,
         validation_errors=validation_errors,
     )
@@ -323,6 +361,19 @@ def place_simulated_order(
             detail="; ".join(preview.validation_errors) or "Order validation failed.",
         )
 
+    # Atomically transition cart ACTIVE -> CHECKED_OUT to prevent duplicate/double-click checkouts
+    updated_rows = db.execute(
+        update(Cart)
+        .where(Cart.id == cart.id, Cart.status == "ACTIVE")
+        .values(status="CHECKED_OUT")
+    ).rowcount
+    if updated_rows != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This cart has already been checked out or cancelled.",
+        )
+
     now = _utc_now()
     order = Order(
         group_id=group.id,
@@ -360,12 +411,14 @@ def place_simulated_order(
                     )
                 )
 
-    cart.status = "CHECKED_OUT"
     if group.group_type == "PERMANENT":
         db.add(Cart(group_id=group.id, status="ACTIVE"))
         db.flush()
         rebuild_group_food_memory(db, group.id)
+    else:
+        db.flush()
 
+    sync_group_rewards(db, group.id, commit=False)
     db.commit()
 
     created = db.scalars(

@@ -127,11 +127,21 @@ def build_cart_out(db: Session, group_id: int, cart: Cart | None) -> CartOut:
             member_contributions=[],
         )
 
+    active_member_ids = {
+        gm.user_id for gm in _load_active_group_members(db, group_id)
+    }
     items_out: list[CartItemOut] = []
     total_qty = 0
     for item in cart.items:
         line_total = item.unit_price_paise * item.quantity
         total_qty += item.quantity
+        current_price = int(item.menu_item.price_paise)
+        price_changed = current_price != int(item.unit_price_paise)
+        assigned_active = (
+            True
+            if item.assigned_member_id is None
+            else (item.assigned_member_id in active_member_ids)
+        )
         items_out.append(
             CartItemOut(
                 id=item.id,
@@ -146,8 +156,11 @@ def build_cart_out(db: Session, group_id: int, cart: Cart | None) -> CartOut:
                 added_by_name=item.added_by_user.name,
                 assigned_member_id=item.assigned_member_id,
                 assigned_member_name=item.assigned_member.name if item.assigned_member else None,
+                assigned_member_is_active=assigned_active,
                 quantity=item.quantity,
                 unit_price_paise=item.unit_price_paise,
+                current_menu_price_paise=current_price,
+                price_changed=price_changed,
                 line_total_paise=line_total,
                 notes=item.notes,
             )
@@ -224,6 +237,7 @@ def add_cart_item(
             CartItem.added_by_user_id == current_user.id,
             CartItem.assigned_member_id == payload.assigned_member_id,
             CartItem.notes == payload.notes,
+            CartItem.unit_price_paise == menu_item.price_paise,
         )
     ).first()
 
@@ -327,6 +341,35 @@ def remove_cart_item(
     db.expire_all()
     refreshed_cart = get_or_create_active_cart(db, group, create_if_missing=False)
     return build_cart_out(db, group_id, refreshed_cart)
+
+
+@router.post("/{group_id}/cart/sync-prices", response_model=CartOut)
+def sync_cart_prices(
+    group_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CartOut:
+    """Refresh stale cart snapshot prices to match the current MenuItem prices."""
+    group = get_group_or_404(db, group_id)
+    _require_active_group(group)
+    require_group_member(db, group_id, current_user.id, active_only=True)
+
+    cart = get_or_create_active_cart(db, group, create_if_missing=False)
+    if cart is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active cart not found.")
+
+    updated = False
+    for ci in cart.items:
+        current_price = int(ci.menu_item.price_paise)
+        if int(ci.unit_price_paise) != current_price:
+            ci.unit_price_paise = current_price
+            updated = True
+
+    if updated:
+        db.commit()
+        db.expire_all()
+        cart = get_or_create_active_cart(db, group, create_if_missing=False)
+    return build_cart_out(db, group_id, cart)
 
 
 @router.get("/{group_id}/cart/split", response_model=CartSplitOut)

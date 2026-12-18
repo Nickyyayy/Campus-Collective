@@ -1,8 +1,8 @@
-# Swiggy Campus Collective — Stage 2: Group Intelligence
+# Swiggy Campus Collective — Stage 3 (Complete Local Prototype)
 
-A local, student-built campus group food-ordering prototype built with **React + TypeScript + Vite**, **FastAPI + SQLAlchemy + SQLite**, and a **C++17 / pybind11** computation engine (with a 100%-parity Python fallback when a native 64-bit C++ toolchain is not installed).
+A local, student-built campus group food-ordering prototype built with **React + TypeScript + Vite**, **FastAPI + SQLAlchemy + SQLite**, and a **C++17 / pybind11** computation engine (with a 100%-parity Python fallback when a native 64-bit C++ toolchain is not built on the host).
 
-> **Prototype Disclaimer:** All restaurants, menus, campus pickup points, demo student accounts, and checkouts are **simulated local prototype data**. There is no live Swiggy integration, no real payment gateway, and no production authentication.
+> **Prototype Disclaimer:** All restaurants, menus, campus pickup points, demo student accounts, checkouts, and collective reward milestones are **simulated local prototype data**. There is no live Swiggy integration, no real payment gateway, no real monetary redemption, and no production authentication.
 
 ## Local Addresses
 - **Frontend:** http://localhost:5173
@@ -10,16 +10,23 @@ A local, student-built campus group food-ordering prototype built with **React +
 - **Swagger UI:** http://localhost:8000/docs
 
 ## Demo Student Accounts (Seeded)
-Open two browser tabs (or two browser windows) to test multi-user group ordering side by side:
+Open two browser tabs (or two browser windows) to test multi-user group ordering side by side (`sessionStorage` keeps login per tab):
 - `aarav` — Aarav Mehta (`VEG`, dislikes Mushrooms)
 - `diya` — Diya Nair (`VEG`, allergy: `PEANUTS`)
 - `rohan` — Rohan Verma (`NON_VEG`)
 - `meera` — Meera Iyer (`VEGAN`, allergy: `DAIRY`)
 - `kabir` — Kabir Singh (`NON_VEG`, allergy: `SHELLFISH`)
 
+## Showcase Demo Groups (Seeded with `--reset` or `--with-demo-groups`)
+- `H4CREW` — **Hostel H4 Dinner Crew** (`PERMANENT`, 3 completed orders: Group Food Memory `READY`, 2nd-order recommendations, 4/5 simulated milestones unlocked)
+- `CSE1ST` — **CSE Freshers Lunch Club** (`PERMANENT`, 0 completed orders: demonstrates manual 1st-order `NOT_ENOUGH_HISTORY` lock)
+- `LIBTMP` — **Library Exam Night Crew** (`TEMPORARY`, active 12h: current-member-only recommendations, no persistent memory)
+
+See [docs/demo_guide.md](docs/demo_guide.md) for the complete live walkthrough.
+
 ## Windows PowerShell Setup
 
-### 1. Backend Setup & Seed (Terminal 1)
+### 1. Backend Setup, Seed & Reset (Terminal 1)
 From the project root:
 
 ```powershell
@@ -27,11 +34,23 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 Copy-Item .env.example .env
+
+# Option A: Full showcase dataset (catalog + 5 users + 3 demo groups)
+python -m backend.seed --reset
+
+# Option B: Idempotent catalog + 5 demo users only
 python -m backend.seed
+
 uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-> Note: `python -m backend.seed` is idempotent and can be run multiple times without creating duplicate records.
+**Reset & Reseed Commands (explicit CLI only; never runs automatically on startup):**
+```powershell
+python -m backend.seed                     # Idempotent catalog + users
+python -m backend.seed --with-demo-groups  # Idempotently add H4CREW, CSE1ST, LIBTMP
+python -m backend.seed --reset             # Wipe DB & reseed catalog + users + 3 demo groups
+python -m backend.seed --reset --catalog-only  # Wipe DB & reseed catalog + users only
+```
 
 ### 2. Optional: Build the C++17 pybind11 Extension (`campus_engine`)
 The backend automatically uses the compiled `campus_engine` C++17 extension when present and transparently falls back to `backend/cpp_bridge.py` (`engine_backend: "python_fallback"`) when not compiled.
@@ -42,23 +61,11 @@ The backend automatically uses the compiled `campus_engine` C++17 extension when
 - `pybind11` (`pip install pybind11`)
 
 ```powershell
-# Install CMake & pybind11 into .venv
 .\.venv\Scripts\pip.exe install pybind11 cmake
-
-# Configure and build the Python extension + standalone C++ unit test
 $pybindDir = .\.venv\Scripts\python.exe -c "import pybind11; print(pybind11.get_cmake_dir())"
 cmake -S cpp_engine -B cpp_engine/build -Dpybind11_DIR="$pybindDir" -DPython_EXECUTABLE="$PWD\.venv\Scripts\python.exe"
 cmake --build cpp_engine/build --config Release
-
-# Run standalone C++ unit tests
 .\cpp_engine\build\Release\test_campus_engine.exe
-```
-
-If you only have MinGW `g++` (e.g., 32-bit `mingw32`) without MSVC/MinGW-w64, you can still compile and run the standalone C++ unit tests directly while FastAPI runs on `python_fallback`:
-
-```powershell
-g++ -std=c++1z -Wall -Wextra -I cpp_engine cpp_engine/engine.cpp cpp_engine/test_engine.cpp -o cpp_engine/test_campus_engine.exe
-.\cpp_engine\test_campus_engine.exe
 ```
 
 ### 3. Optional: LLM Explanations (`.env`)
@@ -76,15 +83,15 @@ In a second PowerShell terminal from the project root:
 
 ```powershell
 cd frontend
-npm install
-npm run dev
+npm.cmd install
+npm.cmd run dev
 ```
 
-*(If PowerShell ExecutionPolicy blocks `npm.ps1`, run `npm.cmd install` and `npm.cmd run dev`.)*
+*(If PowerShell allows `npm.ps1`, `npm install` and `npm run dev` also work.)*
 
 ### 5. Run Automated Tests & Frontend Build
 ```powershell
-# Backend tests (Stage 1 + Stage 2, uses isolated temporary SQLite test DB)
+# Backend tests (Stage 1 + Stage 2 + Stage 3, isolated temporary SQLite test DB)
 .\.venv\Scripts\python.exe -m pytest -v
 
 # Frontend TypeScript check + Vite production bundle
@@ -92,14 +99,19 @@ cd frontend
 npm.cmd run build
 ```
 
-## Implemented Through Stage 2
-- **Stage 1 Collective Ordering:** 16-table SQLite schema (`PRAGMA foreign_keys=ON`, integer paise), demo accounts, `TEMPORARY` & `PERMANENT` groups, shared cart with item attribution & integer-paise splits, order preview with dietary/allergy checks, simulated checkout, and order history.
-- **Group Food Memory (`backend/food_memory.py`, `FoodMemory.tsx`):** Rebuildable summary from completed permanent-group orders only (cuisines, dishes, repeated restaurants, spending stats, meal timings, recent choices, repetition indicators). Temporary groups never retain memory; cancelled/incomplete orders are ignored.
-- **Budget Intelligence (`backend/budget.py`):** Period-aware completed spending, average completed order cost, spending trend comparison, per-member projected share, and cart affordability warnings.
-- **C++17 Computation Engine (`cpp_engine/`, `backend/cpp_bridge.py`):** Budget feasibility, preference matching (hard allergy/dietary exclusions + dislikes), composite ranking with variety/repetition penalties, and item/equal splits.
-- **Group Recommendation Engine (`backend/recommendations.py`, `GroupRoom.tsx`):** Enforces manual first order (`NOT_ENOUGH_HISTORY`) for permanent groups with 0 completed orders, memory-aware recommendations from order 2 onward, current-member-only recommendations for temporary groups, and optional LLM explanation validation (`backend/ai_service.py`).
+## Implemented Features (Stages 1–3)
+- **Stage 1 — Collective Ordering:** 16-table SQLite schema (`PRAGMA foreign_keys=ON`, integer paise), demo accounts, `TEMPORARY` & `PERMANENT` groups, shared cart with item attribution & integer-paise splits, order preview with dietary/allergy checks, simulated checkout, and order history.
+- **Stage 2 — Group Intelligence:**
+  - **Group Food Memory (`backend/food_memory.py`, `FoodMemory.tsx`):** Rebuildable summary from completed permanent-group orders only.
+  - **Budget Intelligence (`backend/budget.py`):** Period-aware spending (`ORDER`/`WEEKLY`/`MONTHLY`), trend analysis, per-member projected share, and affordability warnings.
+  - **C++17 Computation Engine (`cpp_engine/`, `backend/cpp_bridge.py`):** Budget feasibility, preference matching, composite ranking with variety/repetition penalties, and item/equal splits.
+  - **Group Recommendations (`backend/recommendations.py`, `GroupRoom.tsx`):** Manual 1st-order lock (`NOT_ENOUGH_HISTORY`) for permanent groups, memory-aware picks from order 2 onward, temporary current-member-only recs, and optional validated LLM explanations (`backend/ai_service.py`).
+- **Stage 3 — Collective Rewards, Hardening & Polish:**
+  - **Simulated Collective Rewards (`backend/rewards.py`):** 5 persistent group-level milestones (`First Collective Order`, `3 Completed Orders`, `5 Completed Orders`, `Staying Within Group Budget`, `Shared Table`) stored in `group_preferences`, strictly driven by `COMPLETED` orders, no duplicates, no real monetary redemption.
+  - **Edge-Case Hardening:** Stale cart price drift detection & `POST /cart/sync-prices`, inactive assigned-member blocking & badges, atomic cart checkout transition preventing double-click duplicate orders, generic `CONTAINS_<ALLERGY>` & `GLUTEN_FREE` preview checks, and `EXPIRED`/`CLOSED` group guards across joins/cart/budget/recommendations/close.
+  - **Repeatable Demo Data & UI Polish:** `--reset` / `--with-demo-groups` seeding CLI, in-app confirmation modals for destructive/important actions, temporary-group post-order close prompt, milestone progress bars, and `docs/demo_guide.md`.
 
-## Deferred to Stage 3 (Known Limitations)
-- Simulated collective rewards/milestones (`GET /api/v1/groups/{group_id}/rewards` remains a stub).
-- Stage 3 end-to-end demo reset scripts, final UI polish, and competition demo guide.
-- Live Swiggy menus, real payment processing, and production auth remain out of scope for this local prototype.
+## Honest Limitations
+- Uses local SQLite, seeded demo restaurants/menus, demo login (`X-Demo-User-Id`), and simulated checkout/rewards — no live Swiggy API, real payments, or real coupons.
+- On hosts without a 64-bit MSVC/MinGW-w64 + CMake toolchain, `backend/cpp_bridge.py` runs in `python_fallback` mode (100% logic parity with `cpp_engine/`).
+- No real-time WebSocket push between tabs; use the in-page Refresh buttons when switching between tabs during a multi-user demo.

@@ -112,7 +112,7 @@ export default function Groups({ groups, onRefreshGroups, onOpenGroup }: GroupsP
               onChange={(e) => setGroupType(e.target.value as GroupType)}
             >
               <option value="PERMANENT">
-                PERMANENT — Recurring orders &amp; Stage 2 Group Food Memory
+                PERMANENT — Recurring orders, Group Food Memory &amp; Rewards
               </option>
               <option value="TEMPORARY">
                 TEMPORARY — Single meal, closes after order, no persistent memory
@@ -145,6 +145,12 @@ export default function Groups({ groups, onRefreshGroups, onOpenGroup }: GroupsP
             Ask a friend for their 6-character group code. Closed or expired temporary groups cannot
             be joined.
           </p>
+          <div className="alert alert-info" style={{ marginBottom: 12 }}>
+            <strong>Seeded Demo Codes:</strong> Use <span className="code-chip">H4CREW</span>{" "}
+            (Permanent w/ history), <span className="code-chip">CSE1ST</span> (Permanent 1st order
+            lock), or <span className="code-chip">LIBTMP</span> (Temporary group) after running{" "}
+            <code>python -m backend.seed --reset</code>.
+          </div>
           <div className="field">
             <label htmlFor="join-code">Join Code</label>
             <input
@@ -186,6 +192,12 @@ export default function Groups({ groups, onRefreshGroups, onOpenGroup }: GroupsP
                 <div className="row-wrap" style={{ marginBottom: 10 }}>
                   <GroupTypeBadge type={g.group_type} />
                   <span className="code-chip">{g.join_code}</span>
+                  <span className="badge badge-orange">
+                    {g.achieved_reward_count ?? 0}/{g.total_rewards_count ?? 5} Milestones (Sim)
+                  </span>
+                  {g.group_type === "PERMANENT" && g.completed_order_count === 0 && (
+                    <span className="badge badge-neutral">Manual 1st Order</span>
+                  )}
                 </div>
                 <div className="small muted" style={{ marginBottom: 12 }}>
                   Members: <strong>{g.active_member_count}</strong> · Completed orders:{" "}

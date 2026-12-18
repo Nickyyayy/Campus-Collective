@@ -106,6 +106,8 @@ class GroupSummaryOut(BaseModel):
     completed_order_count: int = 0
     total_spent_paise: int = 0
     budget_paise: Optional[int] = None
+    achieved_reward_count: int = 0
+    total_rewards_count: int = 5
 
 
 class GroupDetailOut(GroupSummaryOut):
@@ -186,6 +188,9 @@ class CartItemOut(BaseModel):
     assigned_member_name: Optional[str] = None
     quantity: int
     unit_price_paise: int
+    current_menu_price_paise: Optional[int] = None
+    price_changed: bool = False
+    assigned_member_is_active: bool = True
     line_total_paise: int
     notes: Optional[str] = None
 
@@ -276,6 +281,7 @@ class OrderPreviewOut(BaseModel):
     subtotal_paise: int
     total_paise: int
     budget_warnings: list[str] = Field(default_factory=list)
+    price_change_warnings: list[str] = Field(default_factory=list)
     dietary_warnings: list[DietaryWarningOut] = Field(default_factory=list)
     validation_errors: list[str] = Field(default_factory=list)
 
@@ -414,8 +420,28 @@ class RecommendationResponse(BaseModel):
     ai_provider_used: str = "none"
 
 
+class RewardMilestoneOut(BaseModel):
+    id: str
+    title: str
+    description: str
+    badge_label: str
+    status: Literal["LOCKED", "IN_PROGRESS", "ACHIEVED"]
+    current_value: int
+    target_value: int
+    progress_percent: float
+    points: int
+    achieved_at: Optional[datetime] = None
+    order_id: Optional[int] = None
+
+
 class RewardsResponse(BaseModel):
     group_id: int
     status: Literal["NOT_IMPLEMENTED", "READY"]
+    is_simulated: bool = True
     completed_order_count: int = 0
+    achieved_count: int = 0
+    total_milestones: int = 0
+    total_points: int = 0
+    disclaimer: str = "Simulated prototype rewards — no real monetary redemption."
+    milestones: list[RewardMilestoneOut] = Field(default_factory=list)
     message: str

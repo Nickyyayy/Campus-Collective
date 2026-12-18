@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, joinedload
 from backend.auth import get_current_user, _parse_json_list
 from backend.database import get_db
 from backend.models import Budget, Cart, Group, GroupMember, Order, User
+from backend.rewards import TOTAL_MILESTONES, count_achieved_rewards
 from backend.schemas import (
     FoodPreferencesOut,
     GroupCloseResponse,
@@ -132,6 +133,8 @@ def _to_group_summary(db: Session, group: Group) -> GroupSummaryOut:
         completed_order_count=completed_count,
         total_spent_paise=total_spent,
         budget_paise=budget_paise,
+        achieved_reward_count=count_achieved_rewards(db, group.id),
+        total_rewards_count=TOTAL_MILESTONES,
     )
 
 
@@ -347,6 +350,12 @@ def close_temporary_group(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Only TEMPORARY groups can be closed. PERMANENT groups remain open for recurring orders.",
+        )
+
+    if group.status == "EXPIRED":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Temporary group has already expired and cannot be closed.",
         )
 
     if group.status == "CLOSED":

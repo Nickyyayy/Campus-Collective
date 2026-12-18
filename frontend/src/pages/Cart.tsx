@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   BudgetSummary,
@@ -8,7 +8,7 @@ import {
   OrderPreview,
   PickupPoint,
 } from "../api";
-import { DietaryTagBadge, formatDateTime, formatPaise } from "../components/UiHelpers";
+import { ConfirmModal, DietaryTagBadge, formatDateTime, formatPaise } from "../components/UiHelpers";
 
 interface CartProps {
   groupId: number;
@@ -16,6 +16,7 @@ interface CartProps {
   onSelectPickupPoint: (id: number | null) => void;
   onBackToGroupRoom: () => void;
   onOrderCompleted: (order: Order) => Promise<void>;
+  onGroupClosed?: () => Promise<void>;
 }
 
 export default function Cart({
@@ -24,6 +25,7 @@ export default function Cart({
   onSelectPickupPoint,
   onBackToGroupRoom,
   onOrderCompleted,
+  onGroupClosed,
 }: CartProps) {
   const [group, setGroup] = useState<GroupDetail | null>(null);
   const [cart, setCart] = useState<CartType | null>(null);
@@ -34,6 +36,11 @@ export default function Cart({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [pendingRemoveId, setPendingRemoveId] = useState<number | null>(null);
+  const [confirmCheckoutOpen, setConfirmCheckoutOpen] = useState(false);
+  const [confirmCloseTempOpen, setConfirmCloseTempOpen] = useState(false);
+  const checkoutInFlightRef = useRef(false);
 
   const loadCart = useCallback(async () => {
     setLoading(true);
@@ -105,13 +112,49 @@ export default function Cart({
   async function handleRemove(itemId: number) {
     setBusy(true);
     setError(null);
+    setNotice(null);
     setPreview(null);
     try {
       const updated = await api.removeCartItem(groupId, itemId);
       setCart(updated);
       setBudget(await api.getBudget(groupId));
+      setPendingRemoveId(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to remove item.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSyncPrices() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    setPreview(null);
+    try {
+      const updated = await api.syncCartPrices(groupId);
+      setCart(updated);
+      setBudget(await api.getBudget(groupId));
+      setNotice("Cart prices synced with latest menu prices.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to sync cart prices.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCloseTempAfterOrder() {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.closeGroup(groupId);
+      setConfirmCloseTempOpen(false);
+      setNotice(res.message);
+      await loadCart();
+      if (onGroupClosed) await onGroupClosed();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not close temporary group.");
     } finally {
       setBusy(false);
     }
@@ -131,21 +174,27 @@ export default function Cart({
   }
 
   async function handleSimulatedCheckout() {
+    if (checkoutInFlightRef.current) return;
     if (selectedPickupPointId == null) {
       setError("Please select a campus pickup point.");
       return;
     }
+    checkoutInFlightRef.current = true;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       const order = await api.placeSimulatedOrder(groupId, selectedPickupPointId);
+      setConfirmCheckoutOpen(false);
       setCompletedOrder(order);
       setPreview(null);
       await loadCart();
       await onOrderCompleted(order);
     } catch (err) {
+      setConfirmCheckoutOpen(false);
       setError(err instanceof Error ? err.message : "Simulated checkout failed.");
     } finally {
+      checkoutInFlightRef.current = false;
       setBusy(false);
     }
   }
@@ -155,6 +204,13 @@ export default function Cart({
   }
 
   const isClosed = group ? group.status !== "ACTIVE" : false;
+  const hasPriceChanges = Boolean(cart?.items.some((item) => item.price_changed));
+  const hasInactiveAssignees = Boolean(
+    cart?.items.some((item) => item.assigned_member_is_active === false)
+  );
+  const selectedPickupName =
+    pickupPoints.find((p) => p.id === selectedPickupPointId)?.name ?? "Selected pickup point";
+  const pendingRemoveItem = cart?.items.find((i) => i.id === pendingRemoveId) ?? null;
 
   return (
     <div>
@@ -177,16 +233,49 @@ export default function Cart({
       </div>
 
       {error && <div className="alert alert-error">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
+
+      {hasPriceChanges && !isClosed && (
+        <div className="alert alert-warning row-between" style={{ flexWrap: "wrap" }}>
+          <span>
+            <strong>Menu price drift detected:</strong> One or more cart items have a newer price on
+            the restaurant menu. Sync prices before checkout.
+          </span>
+          <button className="btn btn-sm btn-primary" onClick={handleSyncPrices} disabled={busy}>
+            Sync Latest Prices
+          </button>
+        </div>
+      )}
+
+      {hasInactiveAssignees && !isClosed && (
+        <div className="alert alert-error">
+          <strong>Inactive member assignment:</strong> One or more items are assigned to a member
+          who is no longer active in this group. Reassign or remove them before checkout.
+        </div>
+      )}
 
       {completedOrder && (
         <div className="alert alert-success">
-          <strong>Simulated Order #{completedOrder.id} Completed!</strong> Total:{" "}
-          {formatPaise(completedOrder.total_paise)} · Pickup:{" "}
-          {completedOrder.pickup_point.name} · Completed at{" "}
-          {formatDateTime(completedOrder.completed_at)}.
-          <div className="small" style={{ marginTop: 6 }}>
-            Note: This was a local prototype simulated checkout — no real payment or Swiggy order
-            was placed.
+          <div className="row-between" style={{ flexWrap: "wrap", alignItems: "flex-start" }}>
+            <div>
+              <strong>Simulated Order #{completedOrder.id} Completed!</strong> Total:{" "}
+              {formatPaise(completedOrder.total_paise)} · Pickup:{" "}
+              {completedOrder.pickup_point.name} · Completed at{" "}
+              {formatDateTime(completedOrder.completed_at)}.
+              <div className="small" style={{ marginTop: 6 }}>
+                Note: Local prototype simulated checkout — no real payment or Swiggy order was
+                placed.
+              </div>
+            </div>
+            {group?.group_type === "TEMPORARY" && group.status === "ACTIVE" && (
+              <button
+                className="btn btn-sm btn-danger"
+                onClick={() => setConfirmCloseTempOpen(true)}
+                disabled={busy}
+              >
+                Close Temporary Group Now
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -230,6 +319,18 @@ export default function Cart({
                         <span className="badge badge-neutral">
                           Assigned: {item.assigned_member_name ?? `${item.added_by_name} (default)`}
                         </span>
+                        {item.assigned_member_is_active === false && (
+                          <span className="badge badge-red">Inactive Member — Reassign</span>
+                        )}
+                        {item.price_changed && (
+                          <span className="badge badge-amber">
+                            Price Changed ({formatPaise(item.unit_price_paise)} →{" "}
+                            {formatPaise(item.current_menu_price_paise ?? item.unit_price_paise)})
+                          </span>
+                        )}
+                        {!item.is_available && (
+                          <span className="badge badge-red">Unavailable</span>
+                        )}
                         {item.dietary_tags.map((t) => (
                           <DietaryTagBadge key={t} tag={t} />
                         ))}
@@ -283,7 +384,7 @@ export default function Cart({
                     <button
                       className="btn btn-sm btn-danger"
                       disabled={isClosed || busy}
-                      onClick={() => handleRemove(item.id)}
+                      onClick={() => setPendingRemoveId(item.id)}
                     >
                       Remove
                     </button>
@@ -390,9 +491,9 @@ export default function Cart({
                 className="btn btn-primary"
                 style={{ flex: 1 }}
                 disabled={isClosed || busy || !cart || cart.items.length === 0}
-                onClick={handleSimulatedCheckout}
+                onClick={() => setConfirmCheckoutOpen(true)}
               >
-                Simulated Checkout
+                {busy ? "Processing..." : "Simulated Checkout"}
               </button>
             </div>
             <p className="small muted" style={{ marginBottom: 0, marginTop: 10 }}>
@@ -432,6 +533,15 @@ export default function Cart({
                 </div>
               )}
 
+              {preview.price_change_warnings && preview.price_change_warnings.length > 0 && (
+                <div className="alert alert-warning">
+                  <strong>Price Drift:</strong>
+                  {preview.price_change_warnings.map((w, i) => (
+                    <div key={i}>{w}</div>
+                  ))}
+                </div>
+              )}
+
               {preview.dietary_warnings.length > 0 && (
                 <div className="alert alert-warning">
                   <strong>Dietary &amp; Allergy Checks:</strong>
@@ -446,6 +556,48 @@ export default function Cart({
           )}
         </div>
       </div>
+
+      <ConfirmModal
+        open={pendingRemoveItem != null}
+        title="Remove Cart Item?"
+        description={
+          pendingRemoveItem
+            ? `Remove ${pendingRemoveItem.quantity}x "${pendingRemoveItem.menu_item_name}" from the shared group cart?`
+            : ""
+        }
+        confirmLabel="Remove Item"
+        danger
+        busy={busy}
+        onConfirm={() => {
+          if (pendingRemoveItem) handleRemove(pendingRemoveItem.id);
+        }}
+        onCancel={() => setPendingRemoveId(null)}
+      />
+
+      <ConfirmModal
+        open={confirmCheckoutOpen}
+        title="Confirm Simulated Checkout"
+        description={`Place a simulated group order totaling ${formatPaise(
+          cart?.total_paise ?? 0
+        )} for pickup at "${selectedPickupName}"? No real payment or Swiggy order is processed.`}
+        confirmLabel="Confirm Simulated Order"
+        busy={busy}
+        onConfirm={handleSimulatedCheckout}
+        onCancel={() => setConfirmCheckoutOpen(false)}
+      />
+
+      <ConfirmModal
+        open={confirmCloseTempOpen}
+        title="Close Temporary Group?"
+        description={`Order #${completedOrder?.id ?? ""} is complete. Close "${
+          group?.name ?? "this group"
+        }" now so no further edits or joins are allowed? No persistent Group Food Memory is stored.`}
+        confirmLabel="Close Group"
+        danger
+        busy={busy}
+        onConfirm={handleCloseTempAfterOrder}
+        onCancel={() => setConfirmCloseTempOpen(false)}
+      />
     </div>
   );
 }

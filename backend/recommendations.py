@@ -35,6 +35,7 @@ from backend.database import get_db
 from backend.food_memory import classify_meal_time, load_or_sync_group_food_memory
 from backend.groups import get_group_or_404, require_group_member
 from backend.models import Budget, GroupMember, MenuItem, Order, User
+from backend.rewards import sync_group_rewards
 from backend.schemas import (
     RecommendationItemOut,
     RecommendationRequest,
@@ -311,23 +312,7 @@ def get_group_rewards(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> RewardsResponse:
-    """Stage 1 placeholder for simulated collective milestones (deferred to Stage 3)."""
+    """Return persistent simulated collective rewards/milestones driven strictly by COMPLETED orders."""
     get_group_or_404(db, group_id)
     require_group_member(db, group_id, current_user.id, active_only=False)
-
-    completed_count = int(
-        db.scalar(
-            select(func.count(Order.id)).where(
-                Order.group_id == group_id,
-                Order.status == "COMPLETED",
-            )
-        )
-        or 0
-    )
-
-    return RewardsResponse(
-        group_id=group_id,
-        status="NOT_IMPLEMENTED",
-        completed_order_count=completed_count,
-        message="Simulated collective milestone rewards are deferred to Stage 3.",
-    )
+    return sync_group_rewards(db, group_id, commit=True)

@@ -70,6 +70,8 @@ export interface GroupSummary {
   completed_order_count: number;
   total_spent_paise: number;
   budget_paise?: number | null;
+  achieved_reward_count?: number;
+  total_rewards_count?: number;
 }
 
 export interface GroupDetail extends GroupSummary {
@@ -123,6 +125,9 @@ export interface CartItem {
   assigned_member_name?: string | null;
   quantity: number;
   unit_price_paise: number;
+  current_menu_price_paise?: number | null;
+  price_changed?: boolean;
+  assigned_member_is_active?: boolean;
   line_total_paise: number;
   notes?: string | null;
 }
@@ -200,6 +205,7 @@ export interface OrderPreview {
   subtotal_paise: number;
   total_paise: number;
   budget_warnings: string[];
+  price_change_warnings?: string[];
   dietary_warnings: DietaryWarning[];
   validation_errors: string[];
 }
@@ -322,6 +328,33 @@ export interface RecommendationResponse {
   meal_occasion?: string | null;
   engine_backend?: string;
   ai_provider_used?: string;
+}
+
+export interface RewardMilestone {
+  id: string;
+  title: string;
+  description: string;
+  badge_label: string;
+  status: "LOCKED" | "IN_PROGRESS" | "ACHIEVED";
+  current_value: number;
+  target_value: number;
+  progress_percent: number;
+  points: number;
+  achieved_at?: string | null;
+  order_id?: number | null;
+}
+
+export interface RewardsResponse {
+  group_id: number;
+  status: "NOT_IMPLEMENTED" | "READY";
+  is_simulated: boolean;
+  completed_order_count: number;
+  achieved_count: number;
+  total_milestones: number;
+  total_points: number;
+  disclaimer: string;
+  milestones: RewardMilestone[];
+  message: string;
 }
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
@@ -450,6 +483,10 @@ export const api = {
       method: "DELETE",
     }),
   getCartSplit: (groupId: number) => request<CartSplit>(`/api/v1/groups/${groupId}/cart/split`),
+  syncCartPrices: (groupId: number) =>
+    request<Cart>(`/api/v1/groups/${groupId}/cart/sync-prices`, {
+      method: "POST",
+    }),
 
   getBudget: (groupId: number) => request<BudgetSummary>(`/api/v1/groups/${groupId}/budget`),
   updateBudget: (groupId: number, payload: { amount_paise: number; period: BudgetPeriod }) =>
@@ -486,4 +523,5 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload ?? {}),
     }),
+  getRewards: (groupId: number) => request<RewardsResponse>(`/api/v1/groups/${groupId}/rewards`),
 };

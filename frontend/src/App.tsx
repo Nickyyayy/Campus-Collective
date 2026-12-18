@@ -78,7 +78,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <div className="proto-banner">
-        LOCAL PROTOTYPE (STAGE 2) — Seeded restaurants, demo accounts, Group Intelligence &amp; simulated checkout
+        LOCAL PROTOTYPE (STAGE 3) — Seeded restaurants, demo accounts, Group Intelligence, simulated checkout &amp; simulated rewards
       </div>
 
       {user && (
@@ -88,7 +88,7 @@ export default function App() {
               <div className="brand-badge">SC</div>
               <div>
                 <div className="brand-title">Swiggy Campus Collective</div>
-                <div className="brand-sub">Stage 2 · Collective + Group Intelligence</div>
+                <div className="brand-sub">Stage 3 · Intelligence &amp; Simulated Rewards</div>
               </div>
             </div>
 
@@ -176,6 +176,9 @@ export default function App() {
             onSelectPickupPoint={setSelectedPickupPointId}
             onBackToGroupRoom={() => setScreen("group-room")}
             onOrderCompleted={async () => {
+              await loadWorkspaceData();
+            }}
+            onGroupClosed={async () => {
               await loadWorkspaceData();
             }}
           />

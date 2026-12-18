@@ -10,13 +10,16 @@ import {
   PickupPoint,
   RecommendationResponse,
   Restaurant,
+  RewardsResponse,
 } from "../api";
 import {
+  ConfirmModal,
   DietaryTagBadge,
   formatDateTime,
   formatPaise,
   GroupStatusBadge,
   GroupTypeBadge,
+  RewardStatusBadge,
 } from "../components/UiHelpers";
 
 interface GroupRoomProps {
@@ -44,6 +47,8 @@ export default function GroupRoom({
   const [budget, setBudget] = useState<BudgetSummary | null>(null);
   const [pickupPoints, setPickupPoints] = useState<PickupPoint[]>([]);
   const [history, setHistory] = useState<Order[]>([]);
+  const [rewards, setRewards] = useState<RewardsResponse | null>(null);
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [assignedByMenuId, setAssignedByMenuId] = useState<Record<number, string>>({});
   const [budgetInputRupees, setBudgetInputRupees] = useState("");
   const [budgetPeriod, setBudgetPeriod] = useState<BudgetPeriod>("WEEKLY");
@@ -60,20 +65,23 @@ export default function GroupRoom({
     setLoading(true);
     setError(null);
     try {
-      const [gData, restData, pointsData, cartData, budgetData, histData] = await Promise.all([
-        api.getGroupDetail(groupId),
-        api.listRestaurants(),
-        api.listPickupPoints(),
-        api.getGroupCart(groupId),
-        api.getBudget(groupId),
-        api.getGroupHistory(groupId),
-      ]);
+      const [gData, restData, pointsData, cartData, budgetData, histData, rewardData] =
+        await Promise.all([
+          api.getGroupDetail(groupId),
+          api.listRestaurants(),
+          api.listPickupPoints(),
+          api.getGroupCart(groupId),
+          api.getBudget(groupId),
+          api.getGroupHistory(groupId),
+          api.getRewards(groupId),
+        ]);
       setGroup(gData);
       setRestaurants(restData);
       setPickupPoints(pointsData);
       setCart(cartData);
       setBudget(budgetData);
       setHistory(histData);
+      setRewards(rewardData);
 
       if (budgetData.amount_paise != null) {
         setBudgetInputRupees(String(Math.round(budgetData.amount_paise / 100)));
@@ -201,6 +209,7 @@ export default function GroupRoom({
     setBusyAction(true);
     try {
       const res = await api.closeGroup(group.id);
+      setConfirmCloseOpen(false);
       setNotice(res.message);
       await loadRoom();
     } catch (err) {
@@ -254,7 +263,11 @@ export default function GroupRoom({
             Shared Cart ({cart?.item_count ?? 0}) · {formatPaise(cart?.total_paise ?? 0)}
           </button>
           {group.group_type === "TEMPORARY" && group.status === "ACTIVE" && (
-            <button className="btn btn-danger" onClick={handleCloseTempGroup} disabled={busyAction}>
+            <button
+              className="btn btn-danger"
+              onClick={() => setConfirmCloseOpen(true)}
+              disabled={busyAction}
+            >
               Close Temporary Group
             </button>
           )}
@@ -697,6 +710,70 @@ export default function GroupRoom({
           </div>
 
           <div className="card">
+            <div className="row-between" style={{ marginBottom: 8 }}>
+              <h2 className="card-title" style={{ margin: 0 }}>
+                Collective Rewards
+              </h2>
+              <span className="badge badge-orange">Simulated</span>
+            </div>
+            {rewards ? (
+              <div>
+                <div className="small muted" style={{ marginBottom: 10 }}>
+                  <strong>
+                    {rewards.achieved_count}/{rewards.total_milestones} milestones
+                  </strong>{" "}
+                  · <strong>{rewards.total_points} pts</strong> ({rewards.completed_order_count}{" "}
+                  completed order(s))
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {rewards.milestones.map((ms) => (
+                    <div
+                      key={ms.id}
+                      className={`milestone-card ${ms.status === "ACHIEVED" ? "achieved" : ""}`}
+                    >
+                      <div className="row-between" style={{ alignItems: "flex-start" }}>
+                        <div>
+                          <div className="row-wrap">
+                            <strong className="small">{ms.title}</strong>
+                            <span className="badge badge-blue">{ms.badge_label}</span>
+                          </div>
+                          <div className="small muted" style={{ marginTop: 2 }}>
+                            {ms.description}
+                          </div>
+                        </div>
+                        <RewardStatusBadge status={ms.status} />
+                      </div>
+                      <div className="progress-track">
+                        <div
+                          className={`progress-fill ${ms.status === "ACHIEVED" ? "achieved" : ""}`}
+                          style={{ width: `${Math.min(100, ms.progress_percent)}%` }}
+                        />
+                      </div>
+                      <div className="row-between small muted" style={{ marginTop: 4 }}>
+                        <span>
+                          {ms.current_value}/{ms.target_value} · {ms.points} pts
+                        </span>
+                        <span>
+                          {ms.status === "ACHIEVED" && ms.order_id != null
+                            ? `Unlocked on Order #${ms.order_id}`
+                            : `${Math.round(ms.progress_percent)}%`}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <p className="small muted" style={{ marginBottom: 0, marginTop: 10 }}>
+                  {rewards.disclaimer}
+                </p>
+              </div>
+            ) : (
+              <p className="small muted" style={{ margin: 0 }}>
+                Loading milestone progress...
+              </p>
+            )}
+          </div>
+
+          <div className="card">
             <h2 className="card-title">Recommendation Eligibility</h2>
             <p className="small muted" style={{ margin: 0 }}>
               {group.recommendation_eligibility_reason}
@@ -704,6 +781,17 @@ export default function GroupRoom({
           </div>
         </div>
       </div>
+
+      <ConfirmModal
+        open={confirmCloseOpen}
+        title="Close Temporary Group?"
+        description={`Closing "${group.name}" disables new joins, cart edits, and recommendations. Open carts will be cancelled and no persistent Group Food Memory will be retained.`}
+        confirmLabel="Close Group"
+        danger
+        busy={busyAction}
+        onConfirm={handleCloseTempGroup}
+        onCancel={() => setConfirmCloseOpen(false)}
+      />
     </div>
   );
 }

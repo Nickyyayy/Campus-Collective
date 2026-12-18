@@ -1,23 +1,39 @@
-"""Idempotent seed script for Swiggy Campus Collective demo data.
+"""Idempotent seed & reset CLI for Swiggy Campus Collective demo data.
 
-Run from project root:
-    python -m backend.seed
+Run from project root (does NOT run automatically on app startup):
+    python -m backend.seed                     # Catalog + 5 demo users (idempotent)
+    python -m backend.seed --with-demo-groups  # Also seed 3 showcase groups (idempotent)
+    python -m backend.seed --reset             # Wipe DB & reseed catalog + users + 3 showcase groups
+    python -m backend.seed --reset --catalog-only  # Wipe DB & reseed catalog + users only
 """
 
+import argparse
 import json
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from backend.database import SessionLocal, init_db
+from backend.database import Base, SessionLocal, engine, init_db
+from backend.food_memory import rebuild_group_food_memory
 from backend.models import (
+    Budget,
+    Cart,
+    CartItem,
     FoodPreference,
+    Group,
+    GroupMember,
     MenuItem,
+    Order,
+    OrderMember,
     PickupPoint,
     Restaurant,
+    SpendingRecord,
     StudentProfile,
     User,
 )
+from backend.rewards import sync_group_rewards
 
 DEMO_USERS = [
     {
@@ -390,13 +406,274 @@ def seed_database(db: Session) -> dict[str, int]:
     return created_counts
 
 
-def run_seed() -> None:
-    """Initialize tables and run idempotent seeding."""
+def _seed_historical_order(
+    db: Session,
+    group: Group,
+    placed_by: User,
+    pickup_point: PickupPoint,
+    item_assignments: list[tuple[MenuItem, User, int]],
+    completed_at: datetime,
+) -> Order:
+    """Create a realistic completed simulated order with cart, splits, and spending records."""
+    cart = Cart(group_id=group.id, status="CHECKED_OUT", created_at=completed_at, updated_at=completed_at)
+    db.add(cart)
+    db.flush()
+
+    subtotal = 0
+    per_user_total: dict[int, int] = {}
+    per_user_items: dict[int, list[str]] = {}
+
+    for menu_item, user, qty in item_assignments:
+        price = int(menu_item.price_paise)
+        line_total = price * qty
+        subtotal += line_total
+        db.add(
+            CartItem(
+                cart_id=cart.id,
+                menu_item_id=menu_item.id,
+                added_by_user_id=user.id,
+                assigned_member_id=user.id,
+                quantity=qty,
+                unit_price_paise=price,
+                created_at=completed_at,
+            )
+        )
+        per_user_total[user.id] = per_user_total.get(user.id, 0) + line_total
+        per_user_items.setdefault(user.id, []).append(f"{qty}x {menu_item.name}")
+
+    order = Order(
+        group_id=group.id,
+        cart_id=cart.id,
+        placed_by_user_id=placed_by.id,
+        status="COMPLETED",
+        subtotal_paise=subtotal,
+        total_paise=subtotal,
+        pickup_point_id=pickup_point.id,
+        is_simulated=True,
+        created_at=completed_at,
+        completed_at=completed_at,
+    )
+    db.add(order)
+    db.flush()
+
+    for user_id, amount in per_user_total.items():
+        db.add(
+            OrderMember(
+                order_id=order.id,
+                user_id=user_id,
+                contribution_paise=amount,
+                item_summary_json=json.dumps(per_user_items.get(user_id, [])),
+            )
+        )
+        db.add(
+            SpendingRecord(
+                group_id=group.id,
+                order_id=order.id,
+                user_id=user_id,
+                amount_paise=amount,
+                created_at=completed_at,
+            )
+        )
+
+    db.flush()
+    return order
+
+
+def seed_demo_groups(db: Session) -> dict[str, int]:
+    """Idempotently seed 3 showcase demo groups for immediate Stage 3 walkthroughs:
+
+    1. H4CREW (PERMANENT with 3 completed orders) -> Food Memory, 2nd-order recs, budget & rewards.
+    2. CSE1ST (PERMANENT with 0 completed orders) -> Manual 1st-order NOT_ENOUGH_HISTORY rule.
+    3. LIBTMP (ACTIVE TEMPORARY) -> Current-member-only recs, no persistent memory.
+    """
+    counts = {"groups": 0, "orders": 0}
+
+    users = {u.username: u for u in db.scalars(select(User)).all()}
+    items = {mi.name: mi for mi in db.scalars(select(MenuItem)).all()}
+    pickup_points = {pt.name: pt for pt in db.scalars(select(PickupPoint)).all()}
+
+    required_users = ("aarav", "diya", "rohan", "meera", "kabir")
+    if not all(u in users for u in required_users) or not pickup_points:
+        return counts
+
+    def _pickup(name: str) -> PickupPoint:
+        return pickup_points.get(name) or next(iter(pickup_points.values()))
+
+    # 1. PERMANENT group WITH completed order history
+    h4 = db.scalars(select(Group).where(Group.join_code == "H4CREW")).first()
+    if h4 is None:
+        h4 = Group(
+            name="Hostel H4 Dinner Crew",
+            group_type="PERMANENT",
+            join_code="H4CREW",
+            created_by=users["aarav"].id,
+            status="ACTIVE",
+        )
+        db.add(h4)
+        db.flush()
+        counts["groups"] += 1
+
+        db.add_all(
+            [
+                GroupMember(group_id=h4.id, user_id=users["aarav"].id, role="ADMIN", is_active=True),
+                GroupMember(group_id=h4.id, user_id=users["diya"].id, role="MEMBER", is_active=True),
+                GroupMember(group_id=h4.id, user_id=users["rohan"].id, role="MEMBER", is_active=True),
+                Budget(scope_type="GROUP", scope_id=h4.id, amount_paise=120000, period="WEEKLY"),
+            ]
+        )
+        db.flush()
+
+        now = datetime.now(timezone.utc)
+        order_specs = [
+            (
+                now - timedelta(days=4, hours=2),
+                _pickup("North Hostel Courtyard"),
+                [
+                    (items["Classic Masala Dosa"], users["aarav"], 1),
+                    (items["Idli Sambar Plate (3 pcs)"], users["diya"], 1),
+                    (items["Dal Tadka Rice Combo"], users["rohan"], 1),
+                ],
+            ),
+            (
+                now - timedelta(days=2, hours=5),
+                _pickup("Central Library Steps"),
+                [
+                    (items["Veg Hakka Noodles"], users["aarav"], 1),
+                    (items["Crispy Chilli Baby Corn"], users["diya"], 1),
+                    (items["Chilli Chicken Fried Rice"], users["rohan"], 1),
+                ],
+            ),
+            (
+                now - timedelta(days=1, hours=1),
+                _pickup("North Hostel Courtyard"),
+                [
+                    (items["Classic Masala Dosa"], users["aarav"], 1),
+                    (items["Mediterranean Falafel Bowl"], users["diya"], 1),
+                    (items["Dal Tadka Rice Combo"], users["rohan"], 1),
+                ],
+            ),
+        ]
+        for ts, pt, lines in order_specs:
+            if all(mi is not None for mi, _, _ in lines):
+                _seed_historical_order(db, h4, users["aarav"], pt, lines, ts)
+                counts["orders"] += 1
+
+        db.add(Cart(group_id=h4.id, status="ACTIVE"))
+        db.flush()
+        rebuild_group_food_memory(db, h4.id)
+        sync_group_rewards(db, h4.id, commit=False)
+
+    # 2. PERMANENT group WITHOUT completed history (demonstrates manual 1st order rule)
+    cse = db.scalars(select(Group).where(Group.join_code == "CSE1ST")).first()
+    if cse is None:
+        cse = Group(
+            name="CSE Freshers Lunch Club",
+            group_type="PERMANENT",
+            join_code="CSE1ST",
+            created_by=users["aarav"].id,
+            status="ACTIVE",
+        )
+        db.add(cse)
+        db.flush()
+        counts["groups"] += 1
+
+        db.add_all(
+            [
+                GroupMember(group_id=cse.id, user_id=users["aarav"].id, role="ADMIN", is_active=True),
+                GroupMember(group_id=cse.id, user_id=users["meera"].id, role="MEMBER", is_active=True),
+                Budget(scope_type="GROUP", scope_id=cse.id, amount_paise=50000, period="WEEKLY"),
+                Cart(group_id=cse.id, status="ACTIVE"),
+            ]
+        )
+        db.flush()
+
+    # 3. ACTIVE TEMPORARY group (demonstrates current-member-only recs & no persistent memory)
+    tmp_group = db.scalars(select(Group).where(Group.join_code == "LIBTMP")).first()
+    if tmp_group is None:
+        tmp_group = Group(
+            name="Library Exam Night Crew",
+            group_type="TEMPORARY",
+            join_code="LIBTMP",
+            created_by=users["diya"].id,
+            status="ACTIVE",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=12),
+        )
+        db.add(tmp_group)
+        db.flush()
+        counts["groups"] += 1
+
+        db.add_all(
+            [
+                GroupMember(group_id=tmp_group.id, user_id=users["diya"].id, role="ADMIN", is_active=True),
+                GroupMember(group_id=tmp_group.id, user_id=users["kabir"].id, role="MEMBER", is_active=True),
+                GroupMember(group_id=tmp_group.id, user_id=users["meera"].id, role="MEMBER", is_active=True),
+                Budget(scope_type="GROUP", scope_id=tmp_group.id, amount_paise=45000, period="ORDER"),
+                Cart(group_id=tmp_group.id, status="ACTIVE"),
+            ]
+        )
+        db.flush()
+
+    db.commit()
+    return counts
+
+
+def reset_database(
+    target_engine: Engine | None = None,
+    with_demo_groups: bool = True,
+) -> dict[str, int]:
+    """Drop and recreate all tables, then reseed demo data cleanly."""
+    from backend import models  # noqa: F401
+
+    eng = target_engine or engine
+    Base.metadata.drop_all(bind=eng)
+    Base.metadata.create_all(bind=eng)
+
+    session_factory = SessionLocal if target_engine is None else Session
+    if target_engine is None:
+        with session_factory() as db:
+            counts = seed_database(db)
+            if with_demo_groups:
+                counts.update(seed_demo_groups(db))
+            return counts
+    with Session(eng) as db:
+        counts = seed_database(db)
+        if with_demo_groups:
+            counts.update(seed_demo_groups(db))
+        return counts
+
+
+def run_seed(reset: bool = False, with_demo_groups: bool = False) -> None:
+    """Initialize tables and run idempotent seeding (or explicit reset)."""
+    if reset:
+        counts = reset_database(with_demo_groups=with_demo_groups)
+        print(f"Database reset & seed complete: {counts}")
+        return
+
     init_db()
     with SessionLocal() as db:
         counts = seed_database(db)
+        if with_demo_groups:
+            counts.update(seed_demo_groups(db))
         print(f"Seed complete (newly created): {counts}")
 
 
 if __name__ == "__main__":
-    run_seed()
+    parser = argparse.ArgumentParser(description="Seed or reset Swiggy Campus Collective demo data.")
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Drop and recreate all tables before seeding (destructive; explicit CLI only).",
+    )
+    parser.add_argument(
+        "--with-demo-groups",
+        action="store_true",
+        help="Also seed 3 showcase demo groups (H4CREW, CSE1ST, LIBTMP).",
+    )
+    parser.add_argument(
+        "--catalog-only",
+        action="store_true",
+        help="When used with --reset, seed only users, restaurants, menus, and pickup points.",
+    )
+    args = parser.parse_args()
+    include_groups = (args.reset and not args.catalog_only) or args.with_demo_groups
+    run_seed(reset=args.reset, with_demo_groups=include_groups)

@@ -40,6 +40,7 @@ export default function Dashboard({
 
   const activeGroups = groups.filter((g) => g.status === "ACTIVE");
   const totalGroupSpendPaise = groups.reduce((acc, g) => acc + g.total_spent_paise, 0);
+  const totalRewardsUnlocked = groups.reduce((acc, g) => acc + (g.achieved_reward_count ?? 0), 0);
 
   async function handleQuickJoin(e: FormEvent) {
     e.preventDefault();
@@ -122,12 +123,14 @@ export default function Dashboard({
         <div className="card">
           <div className="small muted">Active Groups</div>
           <div className="stat-value">{activeGroups.length}</div>
-          <div className="small muted">{groups.length} total groups joined</div>
+          <div className="small muted">
+            {groups.length} total joined · {totalRewardsUnlocked} simulated milestone(s) unlocked
+          </div>
         </div>
         <div className="card">
           <div className="small muted">Total Group Spend (Completed)</div>
           <div className="stat-value">{formatPaise(totalGroupSpendPaise)}</div>
-          <div className="small muted">Calculated from completed simulated orders</div>
+          <div className="small muted">Calculated from completed simulated orders only</div>
         </div>
         <div className="card">
           <div className="small muted">Your Dietary Profile</div>
@@ -182,6 +185,9 @@ export default function Dashboard({
                     <GroupTypeBadge type={g.group_type} />
                     <span className="code-chip">{g.join_code}</span>
                     <span className="small muted">{g.active_member_count} members</span>
+                    <span className="badge badge-orange">
+                      {g.achieved_reward_count ?? 0}/{g.total_rewards_count ?? 5} Milestones (Sim)
+                    </span>
                   </div>
                   <div className="row-between">
                     <span className="small muted">
